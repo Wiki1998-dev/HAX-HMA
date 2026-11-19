@@ -54,3 +54,14 @@ Thumbs.db
 
 # Browser partial downloads
 *.crdownload
+
+# Local AI-assistant / editor configuration (kept on disk, not versioned)
+.gemini/
+.cursorrules
+.windsurfrules
+.opencode.json
+.mcp.json
+AGENTS.md
+GEMINI.md
+docs/superpowers/
+graphify-out/
