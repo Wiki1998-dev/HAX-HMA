@@ -2,7 +2,6 @@
 
 **In one sentence:** this project tests whether a small, low-power chip, the kind used in sensors and wearables, can explain its own AI decisions, not just make them. It also measures how fast, how efficient and how accurate those explanations are.
 
-[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/Wiki1998-dev/HAX-HMA)
 
 ---
 
