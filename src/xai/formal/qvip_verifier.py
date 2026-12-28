@@ -6,14 +6,22 @@ Implements the core QVIP verification approach from Zhang et al. (ASE'22):
   3. Verify local robustness: given input x ± r, does argmax(output) stay the same?
   4. Compute maximum robustness radius via binary search
 
-The encoding uses Boolean variables for ReLU piecewise regions and encodes
-the robustness property as: for all adversarial classes g ≠ true_class,
-  output[true_class] > output[g]
-which is negated to: ∃ g ≠ true_class s.t. output[g] >= output[true_class].
-If the ILP is infeasible, the property holds (network is robust).
+The encoding uses Boolean variables for the saturating-ReLU regions and
+encodes the negated robustness property: for some class g != true_class the
+network prefers g, i.e. output[g] > output[true_class], or the two are equal
+and g has the lower index (argmax takes the first maximum). If the integer
+program is infeasible for every g, the network is robust.
 
-Uses scipy.optimize.linprog as the ILP backend (via LP relaxation for
-efficiency, with exact integer solutions for small networks).
+Soundness contract:
+  - ROBUST is only returned when interval analysis, exhaustive enumeration or
+    an infeasible integer program proves it.
+  - NOT_ROBUST always carries a counterexample that lies in the perturbation
+    region and was re-checked with the exact integer forward pass.
+  - Everything else (solver limit, numerically unusable solution, l2 ball
+    over-approximated by a box) is UNKNOWN.
+
+Small regions are enumerated; larger ones are solved exactly as a
+mixed-integer program with scipy.optimize.milp (HiGHS).
 
 References:
     - QVIP (Zhang et al., ASE'22): Sections 3-4
@@ -21,23 +29,31 @@ References:
 """
 
 import numpy as np
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
-from typing import List, Optional, Tuple
+from math import isqrt
+from typing import Dict, List, Optional, Tuple
 
-from scipy.optimize import linprog, LinearConstraint, OptimizeResult
+from scipy.optimize import Bounds as VariableBounds, LinearConstraint, milp
+from scipy.sparse import csr_matrix
 
-from .quantization import QuantConfig, quantize_uniform, dequantize_uniform
+from .quantization import QuantConfig, quantize_uniform
 from .bound_propagation import (
     Bounds,
     LayerSpec,
-    propagate_network,
     propagate_linear,
-    propagate_relu,
+    propagate_network,
+    propagate_rescale,
     classify_relu_neurons,
     compute_input_bounds_linf,
     output_robustness_check,
 )
+
+
+#: Perturbation regions with at most this many points are enumerated exactly.
+MAX_ENUM_POINTS = 100_000
+
+NORMS = ("linf", "l1", "l2")
 
 
 class VerifyResult(Enum):
@@ -114,35 +130,54 @@ class QNN:
             sizes.append(W.shape[0])
         return sizes
 
-    def forward(self, x: np.ndarray) -> np.ndarray:
-        """Forward pass through the QNN (integer arithmetic).
+    def layer_shift(self, i: int) -> int:
+        """Right shift that rescales layer i's accumulator to config_out.
 
-        Implements the quantized forward pass per QVIP Section 2.2:
-        For each layer i (2 <= i <= d):
-            ŷ_j^i = clamp(⌊2^F_i * Σ_k Ŵ_{j,k}^i * ŷ_k^{i-1} + ...⌋, lb, C_out^ub)
+        Products of layer i carry F_w fractional bits plus those of its input
+        (F_in for the first layer, F_out afterwards).
+        """
+        return self.config_w.frac_bits + self.input_frac_bits(i) - self.config_out.frac_bits
 
-        Simplified here for uniform config: all hidden layers share config_out.
+    def input_frac_bits(self, i: int) -> int:
+        """Fractional bits of layer i's input."""
+        return (self.config_in if i == 0 else self.config_out).frac_bits
+
+    def clip_range(self, i: int) -> Tuple[int, int]:
+        """Output range of layer i; hidden layers include the ReLU."""
+        lb, ub = self.config_out.clamp_lb, self.config_out.clamp_ub
+        return (max(lb, 0) if i < self.n_layers - 1 else lb), ub
+
+    def aligned_bias(self, i: int) -> np.ndarray:
+        """Bias of layer i (quantized with config_w) at accumulator scale."""
+        return self.biases[i].astype(np.int64) * 2 ** self.input_frac_bits(i)
+
+    def forward_batch(self, X: np.ndarray) -> np.ndarray:
+        """Integer forward pass for a batch, per QVIP Section 2.2.
+
+        Each layer computes
+
+            y = clamp(floor((W @ x + b * 2^F_x) / 2^(F_w + F_x - F_out)))
+
+        where F_x are the fractional bits of the layer input, and hidden
+        layers clamp from below at 0 (ReLU).
 
         Args:
-            x: quantized input (int32 array)
+            X: quantized inputs, shape (n, input_size)
 
         Returns:
-            Output logits (int32 array)
+            Output logits (int32), shape (n, output_size)
         """
-        h = x.astype(np.int64)
-        for i, (W, b) in enumerate(zip(self.weights, self.biases)):
-            W = W.astype(np.int64)
-            b = b.astype(np.int64)
-            h = W @ h + b
-
-            # Apply ReLU + clamp for hidden layers (not output)
-            if i < self.n_layers - 1:
-                h = np.maximum(h, 0)
-                h = np.clip(h, self.config_out.clamp_lb, self.config_out.clamp_ub)
-
-        # Output layer: clamp only (no ReLU)
-        h = np.clip(h, self.config_out.clamp_lb, self.config_out.clamp_ub)
+        h = np.asarray(X).astype(np.int64)
+        for i, W in enumerate(self.weights):
+            h = h @ W.T.astype(np.int64) + self.aligned_bias(i)
+            shift = self.layer_shift(i)
+            h = h >> shift if shift >= 0 else h << -shift  # >> floors
+            h = np.clip(h, *self.clip_range(i))
         return h.astype(np.int32)
+
+    def forward(self, x: np.ndarray) -> np.ndarray:
+        """Forward pass for a single quantized input; see forward_batch."""
+        return self.forward_batch(np.asarray(x)[np.newaxis, :])[0]
 
     def classify(self, x: np.ndarray) -> int:
         """Return predicted class for quantized input."""
@@ -150,22 +185,37 @@ class QNN:
 
 
 def _build_layer_specs(qnn: QNN) -> List[LayerSpec]:
-    """Convert QNN to list of LayerSpecs for bound propagation."""
+    """Convert QNN to LayerSpecs for bound propagation.
+
+    Every layer, the output included, becomes linear -> rescale -> clamp,
+    with a ReLU before the clamp of hidden layers.
+    """
     specs = []
-    for i, (W, b) in enumerate(zip(qnn.weights, qnn.biases)):
+    for i, W in enumerate(qnn.weights):
         specs.append(LayerSpec(
             layer_type='linear',
             weights=W.astype(np.float64),
-            bias=b.astype(np.float64),
+            bias=qnn.aligned_bias(i).astype(np.float64),
         ))
+        specs.append(LayerSpec(layer_type='rescale', shift=qnn.layer_shift(i)))
         if i < qnn.n_layers - 1:
             specs.append(LayerSpec(layer_type='relu'))
-            specs.append(LayerSpec(
-                layer_type='clamp',
-                clamp_lb=qnn.config_out.clamp_lb,
-                clamp_ub=qnn.config_out.clamp_ub,
-            ))
+        specs.append(LayerSpec(
+            layer_type='clamp',
+            clamp_lb=qnn.config_out.clamp_lb,
+            clamp_ub=qnn.config_out.clamp_ub,
+        ))
     return specs
+
+
+def _in_ball(delta: np.ndarray, radius: int, norm: str) -> np.ndarray:
+    """Row-wise membership of integer perturbations in the L_p ball."""
+    delta = np.abs(np.atleast_2d(delta).astype(np.int64))
+    if norm == "linf":
+        return delta.max(axis=1) <= radius
+    if norm == "l1":
+        return delta.sum(axis=1) <= radius
+    return (delta ** 2).sum(axis=1) <= radius ** 2
 
 
 def verify_robustness(
@@ -174,430 +224,233 @@ def verify_robustness(
     true_class: int,
     radius: int,
     norm: str = "linf",
+    time_limit: float = 60.0,
 ) -> VerifyReport:
     """Verify local robustness of a QNN at input x with attack radius r.
 
-    Checks whether all inputs in the L_p ball of radius r around x produce
-    the same classification as x.
+    Checks whether all integer inputs in the L_p ball of radius r around x
+    (clipped to the input range) are classified as ``true_class``.
 
     Strategy:
-    1. Compute interval bounds via bound propagation
-    2. If bounds alone prove robustness, return immediately
-    3. Otherwise, solve LP relaxation for each adversarial class
-    4. If LP is infeasible for all adversarial classes → ROBUST
-    5. If LP finds a feasible point → check if it's a true counterexample
+    1. Interval bound propagation; return ROBUST if it is already sufficient
+    2. Enumerate the region if it has at most MAX_ENUM_POINTS points
+    3. Otherwise solve one exact integer program per adversarial class
+
+    For ``norm="l2"`` step 3 covers the ball with its bounding box and L1
+    ball: ROBUST stays a proof, but a solution outside the L2 ball yields
+    UNKNOWN.
 
     Args:
         qnn: quantized neural network
         x: quantized input (int32 array)
         true_class: correct class index
-        radius: attack radius in quantized space
+        radius: attack radius in quantized space (>= 0)
         norm: perturbation norm ("linf", "l1", "l2")
+        time_limit: solver limit in seconds per adversarial class
 
     Returns:
         VerifyReport with result and diagnostics
     """
+    if norm not in NORMS:
+        raise ValueError(f"unknown norm {norm!r}, expected one of {NORMS}")
+    if radius < 0:
+        raise ValueError(f"radius must be >= 0, got {radius}")
     x = np.asarray(x, dtype=np.int32)
-    n_in = qnn.input_size
-    n_out = qnn.output_size
 
-    # Step 1: compute input bounds
-    if norm == "linf":
-        input_bounds = compute_input_bounds_linf(x, radius, qnn.config_in)
-    else:
-        input_bounds = compute_input_bounds_linf(x, radius, qnn.config_in)
-
-    # Step 2: propagate bounds through network
+    # The L_inf box contains the L1 and L2 balls of the same radius.
+    input_bounds = compute_input_bounds_linf(x, radius, qnn.config_in)
     layer_specs = _build_layer_specs(qnn)
     all_bounds = propagate_network(input_bounds, layer_specs)
-    output_bounds = all_bounds[-1]
 
-    # Step 3: check if bounds alone prove robustness
-    if output_robustness_check(output_bounds, true_class):
-        return VerifyReport(
-            result=VerifyResult.ROBUST,
-            true_class=true_class,
-            radius=radius,
-            bounds_sufficient=True,
-            n_constraints=0,
-            n_variables=0,
-        )
-
-    # Step 4: count crossing ReLU neurons for diagnostics
-    n_crossing = 0
-    for i in range(len(all_bounds) - 1):
-        spec_idx = i
-        if spec_idx < len(layer_specs) and layer_specs[spec_idx].layer_type == 'relu':
-            pre_bounds = all_bounds[i]
-            _, _, crossing = classify_relu_neurons(pre_bounds)
-            n_crossing += int(np.sum(crossing))
-
-    # Step 5: solve LP relaxation for each adversarial class
-    # We check: ∃ x' in R(x, r) s.t. output[g] >= output[true_class]
-    # for each g ≠ true_class
-    report = _solve_lp_verification(
-        qnn, input_bounds, all_bounds, layer_specs,
-        true_class, radius, n_crossing,
+    n_crossing = sum(
+        int(classify_relu_neurons(all_bounds[i])[2].sum())
+        for i, spec in enumerate(layer_specs) if spec.layer_type == 'relu'
     )
-    return report
-
-
-def _solve_lp_verification(
-    qnn: QNN,
-    input_bounds: Bounds,
-    all_bounds: List[Bounds],
-    layer_specs: List[LayerSpec],
-    true_class: int,
-    radius: int,
-    n_crossing: int,
-) -> VerifyReport:
-    """Solve LP relaxation to verify robustness.
-
-    For each adversarial class g, we maximize output[g] - output[true_class]
-    subject to network constraints (LP relaxation of ReLU).
-    If the maximum is < 0 for all g, the network is robust.
-
-    This is an LP relaxation (triangle relaxation for ReLU), so:
-    - If LP says infeasible/negative → network is provably robust
-    - If LP finds positive objective → may be a counterexample (check exactly)
-    """
-    n_in = qnn.input_size
-    n_out = qnn.output_size
-
-    # Build LP: variables are [x_input, h1_pre, h1_post, h2_pre, h2_post, ..., output]
-    # For a simple 2-layer network: x -> W1x+b1 -> relu -> W2h+b2 -> output
-    # Variables: x (n_in) + pre-relu layers + post-relu layers + output
-
-    # Collect variable offsets and sizes
-    var_offset = {}
-    var_offset['input'] = 0
-    n_vars = n_in
-
-    # For each layer, track pre and post activation variables
-    layer_var_info = []
-    bound_idx = 0  # index into all_bounds
-
-    for i, spec in enumerate(layer_specs):
-        if spec.layer_type == 'linear':
-            size = spec.weights.shape[0]
-            var_offset[f'linear_{i}_out'] = n_vars
-            layer_var_info.append(('linear', i, n_vars, size))
-            n_vars += size
-        elif spec.layer_type == 'relu':
-            # ReLU output shares size with preceding linear output
-            size = all_bounds[bound_idx + 1].size if bound_idx + 1 < len(all_bounds) else 0
-            var_offset[f'relu_{i}_out'] = n_vars
-            layer_var_info.append(('relu', i, n_vars, size))
-            n_vars += size
-        elif spec.layer_type == 'clamp':
-            size = all_bounds[bound_idx + 1].size if bound_idx + 1 < len(all_bounds) else 0
-            var_offset[f'clamp_{i}_out'] = n_vars
-            layer_var_info.append(('clamp', i, n_vars, size))
-            n_vars += size
-        bound_idx += 1
-
-    # For very small input spaces, enumerate exactly
-    total_points = 1
-    for i in range(n_in):
-        total_points *= int(input_bounds.ub[i] - input_bounds.lb[i] + 1)
-        if total_points > 100_000:
-            break
-    if total_points <= 100_000:
-        return _verify_enumerate(qnn, input_bounds, true_class, radius, n_crossing)
-
-    # For larger networks, use LP relaxation
-    return _verify_lp_relaxation(
-        qnn, input_bounds, all_bounds, layer_specs,
-        true_class, radius, n_vars, n_crossing,
-    )
-
-
-def _verify_enumerate(
-    qnn: QNN,
-    input_bounds: Bounds,
-    true_class: int,
-    radius: int,
-    n_crossing: int,
-) -> VerifyReport:
-    """Exact verification by enumerating all integer inputs in the bounded region.
-
-    Only feasible for small input dimensions and small radius.
-    """
-    n_in = qnn.input_size
-    lb = input_bounds.lb.astype(np.int32)
-    ub = input_bounds.ub.astype(np.int32)
-
-    # Generate all integer points in the hyperrectangle
-    ranges = [np.arange(lb[i], ub[i] + 1) for i in range(n_in)]
-
-    # Check total enumeration size
-    total = 1
-    for r in ranges:
-        total *= len(r)
-        if total > 1_000_000:
-            # Too many — fall back to LP
-            return VerifyReport(
-                result=VerifyResult.UNKNOWN,
-                true_class=true_class,
-                radius=radius,
-                n_relu_crossing=n_crossing,
-            )
-
-    # Enumerate via meshgrid
-    grids = np.meshgrid(*ranges, indexing='ij')
-    points = np.stack([g.flatten() for g in grids], axis=-1).astype(np.int32)
-
-    for point in points:
-        pred = qnn.classify(point)
-        if pred != true_class:
-            return VerifyReport(
-                result=VerifyResult.NOT_ROBUST,
-                true_class=true_class,
-                radius=radius,
-                counterexample=point,
-                adversarial_class=pred,
-                n_constraints=0,
-                n_variables=n_in,
-                n_relu_crossing=n_crossing,
-            )
-
-    return VerifyReport(
-        result=VerifyResult.ROBUST,
-        true_class=true_class,
-        radius=radius,
-        n_constraints=0,
-        n_variables=n_in,
-        n_relu_crossing=n_crossing,
-    )
-
-
-def _verify_lp_relaxation(
-    qnn: QNN,
-    input_bounds: Bounds,
-    all_bounds: List[Bounds],
-    layer_specs: List[LayerSpec],
-    true_class: int,
-    radius: int,
-    n_vars: int,
-    n_crossing: int,
-) -> VerifyReport:
-    """LP relaxation verification using triangle relaxation for ReLU.
-
-    For each ReLU neuron with pre-activation bounds [l, u]:
-    - If l >= 0: y = x (active)
-    - If u <= 0: y = 0 (inactive)
-    - If l < 0 < u: triangle relaxation:
-        y >= 0
-        y >= x
-        y <= u(x - l)/(u - l)
-    """
-    n_in = qnn.input_size
-    n_out = qnn.output_size
-
-    # Simpler LP formulation: directly express output as function of input
-    # For network: x -> W1x+b1 -> relu -> W2*relu(W1x+b1)+b2
-    # LP variables: [x (n_in), h (n_hidden), output (n_out)]
-
-    if qnn.n_layers == 1:
-        # Single linear layer: output = W @ x + b
-        # Check: for all x in bounds, argmax(Wx+b) = true_class
-        W = qnn.weights[0].astype(np.float64)
-        b = qnn.biases[0].astype(np.float64)
-
-        for g in range(n_out):
-            if g == true_class:
-                continue
-            # Check if output[g] - output[true_class] >= 0 is feasible
-            # Maximize (W[g] - W[true_class]) @ x + (b[g] - b[true_class])
-            c_obj = -(W[g] - W[true_class])  # negate for minimization
-
-            result = linprog(
-                c_obj,
-                bounds=list(zip(input_bounds.lb, input_bounds.ub)),
-                method='highs',
-            )
-            if result.success and -result.fun >= 0:
-                # Found adversarial input
-                x_adv = np.round(result.x).astype(np.int32)
-                x_adv = np.clip(x_adv, input_bounds.lb.astype(np.int32),
-                                input_bounds.ub.astype(np.int32))
-                pred = qnn.classify(x_adv)
-                if pred != true_class:
-                    return VerifyReport(
-                        result=VerifyResult.NOT_ROBUST,
-                        true_class=true_class,
-                        radius=radius,
-                        counterexample=x_adv,
-                        adversarial_class=pred,
-                        n_variables=n_in,
-                        n_relu_crossing=0,
-                    )
-
-        return VerifyReport(
-            result=VerifyResult.ROBUST,
-            true_class=true_class,
-            radius=radius,
-            n_variables=n_in,
-            n_relu_crossing=0,
-        )
-
-    elif qnn.n_layers == 2:
-        # Two-layer: x -> W1x+b1 -> relu -> W2*h+b2
-        W1 = qnn.weights[0].astype(np.float64)
-        b1 = qnn.biases[0].astype(np.float64)
-        W2 = qnn.weights[1].astype(np.float64)
-        b2 = qnn.biases[1].astype(np.float64)
-
-        n_hidden = W1.shape[0]
-
-        # Pre-ReLU bounds from interval analysis
-        pre_relu = propagate_linear(input_bounds, W1, b1)
-        active, inactive, crossing = classify_relu_neurons(pre_relu)
-
-        total_vars = n_in + n_hidden  # x and h (post-ReLU)
-        # Variable layout: [x_0..x_{n_in-1}, h_0..h_{n_hidden-1}]
-
-        A_ub_rows = []
-        b_ub_rows = []
-
-        for j in range(n_hidden):
-            l_j = pre_relu.lb[j]
-            u_j = pre_relu.ub[j]
-
-            if active[j]:
-                # h_j = W1[j] @ x + b1[j]  →  h_j - W1[j]@x = b1[j]
-                # Encode as two inequalities: h_j >= W1[j]@x + b1[j] and h_j <= ...
-                row_ge = np.zeros(total_vars)
-                row_ge[:n_in] = W1[j]
-                row_ge[n_in + j] = -1
-                A_ub_rows.append(row_ge)
-                b_ub_rows.append(-b1[j])
-
-                row_le = np.zeros(total_vars)
-                row_le[:n_in] = -W1[j]
-                row_le[n_in + j] = 1
-                A_ub_rows.append(row_le)
-                b_ub_rows.append(b1[j])
-
-            elif inactive[j]:
-                # h_j = 0
-                row_ge = np.zeros(total_vars)
-                row_ge[n_in + j] = 1
-                A_ub_rows.append(row_ge)
-                b_ub_rows.append(0.0)
-
-                row_le = np.zeros(total_vars)
-                row_le[n_in + j] = -1
-                A_ub_rows.append(row_le)
-                b_ub_rows.append(0.0)
-
-            else:
-                # Triangle relaxation for crossing neurons
-                # h_j >= 0
-                row1 = np.zeros(total_vars)
-                row1[n_in + j] = -1
-                A_ub_rows.append(row1)
-                b_ub_rows.append(0.0)
-
-                # h_j >= W1[j]@x + b1[j]  (i.e., h_j >= pre_relu_j)
-                row2 = np.zeros(total_vars)
-                row2[:n_in] = W1[j]
-                row2[n_in + j] = -1
-                A_ub_rows.append(row2)
-                b_ub_rows.append(-b1[j])
-
-                # h_j <= u_j * (W1[j]@x + b1[j] - l_j) / (u_j - l_j)
-                # i.e., h_j * (u_j - l_j) <= u_j * (W1[j]@x + b1[j] - l_j)
-                # h_j * (u_j - l_j) - u_j * W1[j]@x <= u_j * (b1[j] - l_j)
-                # Wait, let's be more careful:
-                # h_j <= u_j/(u_j - l_j) * (pre - l_j)
-                # h_j <= u_j/(u_j-l_j) * (W1[j]@x + b1[j] - l_j)
-                # h_j - u_j/(u_j-l_j) * W1[j]@x <= u_j/(u_j-l_j) * (b1[j] - l_j)
-                if u_j > l_j:
-                    slope = u_j / (u_j - l_j)
-                    row3 = np.zeros(total_vars)
-                    row3[n_in + j] = 1
-                    row3[:n_in] = -slope * W1[j]
-                    A_ub_rows.append(row3)
-                    b_ub_rows.append(slope * (b1[j] - l_j))
-
-        if A_ub_rows:
-            A_ub = np.array(A_ub_rows)
-            b_ub = np.array(b_ub_rows)
-        else:
-            A_ub = None
-            b_ub = None
-
-        # Variable bounds
-        var_bounds = []
-        for i in range(n_in):
-            var_bounds.append((input_bounds.lb[i], input_bounds.ub[i]))
-        for j in range(n_hidden):
-            post_relu_lb = max(0, pre_relu.lb[j])
-            post_relu_ub = max(0, pre_relu.ub[j])
-            var_bounds.append((post_relu_lb, post_relu_ub))
-
-        # For each adversarial class g, check feasibility
-        for g in range(qnn.output_size):
-            if g == true_class:
-                continue
-
-            # Maximize output[g] - output[true_class]
-            # = (W2[g] - W2[true_class]) @ h + (b2[g] - b2[true_class])
-            # Minimize -(W2[g] - W2[true_class]) @ h - ...
-            diff_w = W2[g] - W2[true_class]
-            diff_b = b2[g] - b2[true_class]
-
-            c_obj = np.zeros(total_vars)
-            c_obj[n_in:] = -diff_w  # negate for minimization
-
-            result = linprog(
-                c_obj,
-                A_ub=A_ub,
-                b_ub=b_ub,
-                bounds=var_bounds,
-                method='highs',
-            )
-
-            if result.success:
-                obj_val = -result.fun + diff_b  # actual objective
-                if obj_val >= 0:
-                    # LP relaxation says adversarial might be feasible
-                    # Extract input, verify exactly
-                    x_adv = np.round(result.x[:n_in]).astype(np.int32)
-                    x_adv = np.clip(x_adv, input_bounds.lb.astype(np.int32),
-                                    input_bounds.ub.astype(np.int32))
-                    pred = qnn.classify(x_adv)
-                    if pred != true_class:
-                        return VerifyReport(
-                            result=VerifyResult.NOT_ROBUST,
-                            true_class=true_class,
-                            radius=radius,
-                            counterexample=x_adv,
-                            adversarial_class=pred,
-                            n_constraints=len(A_ub_rows) if A_ub_rows else 0,
-                            n_variables=total_vars,
-                            n_relu_crossing=int(np.sum(crossing)),
-                        )
-
-        # All adversarial classes checked — either LP proved infeasible or
-        # counterexamples didn't verify exactly
-        return VerifyReport(
-            result=VerifyResult.ROBUST,
-            true_class=true_class,
-            radius=radius,
-            n_constraints=len(A_ub_rows) if A_ub_rows else 0,
-            n_variables=total_vars,
-            n_relu_crossing=int(np.sum(crossing)),
-        )
-
-    # General case: fall back to enumeration or report unknown
-    return VerifyReport(
+    report = VerifyReport(
         result=VerifyResult.UNKNOWN,
         true_class=true_class,
         radius=radius,
         n_relu_crossing=n_crossing,
     )
+
+    if output_robustness_check(all_bounds[-1], true_class):
+        report.result = VerifyResult.ROBUST
+        report.bounds_sufficient = True
+        return report
+
+    n_points = 1
+    for lb, ub in zip(input_bounds.lb, input_bounds.ub):
+        n_points *= int(ub - lb) + 1  # Python int: cannot overflow
+    if n_points <= MAX_ENUM_POINTS:
+        return _verify_enumerate(qnn, x, input_bounds, norm, report)
+    return _verify_milp(qnn, x, input_bounds, norm, time_limit, report)
+
+
+def _verify_enumerate(
+    qnn: QNN,
+    x: np.ndarray,
+    input_bounds: Bounds,
+    norm: str,
+    report: VerifyReport,
+) -> VerifyReport:
+    """Exact verification by classifying every integer input in the region."""
+    axes = [np.arange(int(lb), int(ub) + 1)
+            for lb, ub in zip(input_bounds.lb, input_bounds.ub)]
+    grids = np.meshgrid(*axes, indexing='ij')
+    points = np.stack([g.ravel() for g in grids], axis=-1)
+    points = points[_in_ball(points - x, report.radius, norm)]
+
+    report.n_variables = qnn.input_size
+    preds = np.argmax(qnn.forward_batch(points), axis=1)
+    wrong = np.flatnonzero(preds != report.true_class)
+    if wrong.size:
+        report.result = VerifyResult.NOT_ROBUST
+        report.counterexample = points[wrong[0]].astype(np.int32)
+        report.adversarial_class = int(preds[wrong[0]])
+    else:
+        report.result = VerifyResult.ROBUST
+    return report
+
+
+class _IntegerProgram:
+    """Incrementally built integer program: variable bounds + sparse rows."""
+
+    def __init__(self) -> None:
+        self.lb: List[float] = []
+        self.ub: List[float] = []
+        self.rows: List[Dict[int, float]] = []
+        self.row_lb: List[float] = []
+        self.row_ub: List[float] = []
+
+    def add_vars(self, lb: np.ndarray, ub: np.ndarray) -> np.ndarray:
+        """Add integer variables and return their indices."""
+        start = len(self.lb)
+        self.lb.extend(float(v) for v in lb)
+        self.ub.extend(float(v) for v in ub)
+        return np.arange(start, len(self.lb))
+
+    def add_row(self, coef: Dict[int, float], lb: float = -np.inf, ub: float = np.inf) -> None:
+        """Add lb <= sum(coef[v] * v) <= ub."""
+        self.rows.append(coef)
+        self.row_lb.append(lb)
+        self.row_ub.append(ub)
+
+    def add_clip(self, z: int, lo: int, hi: int) -> int:
+        """Add y = clip(z, lo, hi) and return y's index.
+
+        Regions that the bounds of z exclude need no Boolean variable (QVIP
+        Section 3.5). Otherwise ``low`` / ``high`` select saturation at
+        lo / hi, and the big-M constants are the exact bounds of z.
+        """
+        l, u = self.lb[z], self.ub[z]
+        y = int(self.add_vars([min(max(l, lo), hi)], [min(max(u, lo), hi)])[0])
+        if u <= lo or l >= hi:
+            return y  # saturated: y's bounds already fix it
+        above, below = {y: 1.0, z: -1.0}, {y: 1.0, z: -1.0}
+        if u > hi:
+            high = int(self.add_vars([0], [1])[0])
+            above[high] = u - hi                                      # y >= z unless high
+            self.add_row({y: 1.0, high: -float(hi - lo)}, lb=lo)      # high -> y >= hi
+        if l < lo:
+            low = int(self.add_vars([0], [1])[0])
+            below[low] = -(lo - l)                                    # y <= z unless low
+            self.add_row({y: 1.0, low: float(hi - lo)}, ub=hi)        # low -> y <= lo
+        self.add_row(above, lb=0.0)
+        self.add_row(below, ub=0.0)
+        return y
+
+    def constraint(self) -> LinearConstraint:
+        data, cols, ptr = [], [], [0]
+        for row in self.rows:
+            cols.extend(row.keys())
+            data.extend(row.values())
+            ptr.append(len(cols))
+        A = csr_matrix((data, cols, ptr), shape=(len(self.rows), len(self.lb)))
+        return LinearConstraint(A, self.row_lb, self.row_ub)
+
+
+def _encode_network(
+    qnn: QNN, x: np.ndarray, input_bounds: Bounds, radius: int, norm: str,
+) -> Tuple[_IntegerProgram, np.ndarray, np.ndarray]:
+    """Encode region + network exactly. Returns (program, inputs, outputs)."""
+    prog = _IntegerProgram()
+    inputs = prog.add_vars(input_bounds.lb, input_bounds.ub)
+
+    if norm != "linf":
+        # |x' - x| <= t, sum(t) <= r. An L2 ball lies in the L1 ball of radius
+        # sqrt(n) * r (Cauchy-Schwarz).
+        limit = radius if norm == "l1" else isqrt(len(x) * radius ** 2)
+        t = prog.add_vars(np.zeros(len(x)), np.full(len(x), radius))
+        for xi, ti, x0 in zip(inputs, t, x):
+            prog.add_row({int(xi): 1.0, int(ti): -1.0}, ub=float(x0))
+            prog.add_row({int(xi): 1.0, int(ti): 1.0}, lb=float(x0))
+        prog.add_row({int(ti): 1.0 for ti in t}, ub=float(limit))
+
+    h = inputs
+    for i, W in enumerate(qnn.weights):
+        h_bounds = Bounds([prog.lb[v] for v in h], [prog.ub[v] for v in h])
+        bias, shift = qnn.aligned_bias(i), qnn.layer_shift(i)
+        acc = propagate_linear(h_bounds, W, bias)
+        z_bounds = propagate_rescale(acc, shift)
+        z = prog.add_vars(z_bounds.lb, z_bounds.ub)
+        for j, zj in enumerate(z):
+            # z = floor(acc / 2^s)  <=>  0 <= acc - 2^s * z <= 2^s - 1
+            up, down = 2 ** max(-shift, 0), 2 ** max(shift, 0)
+            row = {int(v): float(w * up) for v, w in zip(h, W[j]) if w}
+            row[int(zj)] = -float(down)
+            offset = float(bias[j] * up)
+            prog.add_row(row, lb=-offset, ub=down - 1 - offset)
+        h = np.array([prog.add_clip(int(zj), *qnn.clip_range(i)) for zj in z])
+    return prog, inputs, h
+
+
+def _verify_milp(
+    qnn: QNN,
+    x: np.ndarray,
+    input_bounds: Bounds,
+    norm: str,
+    time_limit: float,
+    report: VerifyReport,
+) -> VerifyReport:
+    """Exact verification: one integer feasibility problem per wrong class."""
+    c = report.true_class
+    prog, inputs, out = _encode_network(qnn, x, input_bounds, report.radius, norm)
+    report.n_variables = len(prog.lb)
+    report.n_constraints = len(prog.rows) + 1
+
+    inconclusive = False
+    for g in range(qnn.output_size):
+        if g == c:
+            continue
+        margin = 0 if g < c else 1  # argmax returns the first maximum
+        if prog.ub[out[g]] < prog.lb[out[c]] + margin:
+            continue  # interval bounds exclude this class
+        prog.add_row({int(out[g]): 1.0, int(out[c]): -1.0}, lb=float(margin))
+        res = milp(
+            c=np.zeros(len(prog.lb)),
+            constraints=prog.constraint(),
+            integrality=np.ones(len(prog.lb)),
+            bounds=VariableBounds(prog.lb, prog.ub),
+            options={"time_limit": time_limit},
+        )
+        for col in (prog.rows, prog.row_lb, prog.row_ub):
+            col.pop()
+
+        if res.status == 2:
+            continue  # infeasible: g can never win
+        if res.x is not None:
+            cand = np.rint(res.x[inputs]).astype(np.int32)
+            pred = qnn.classify(cand)
+            if (pred != c and input_bounds.contains(cand)
+                    and _in_ball(cand - x, report.radius, norm)[0]):
+                report.result = VerifyResult.NOT_ROBUST
+                report.counterexample = cand
+                report.adversarial_class = pred
+                return report
+        inconclusive = True
+
+    report.result = VerifyResult.UNKNOWN if inconclusive else VerifyResult.ROBUST
+    return report
 
 
 def compute_max_robustness_radius(
@@ -609,7 +462,9 @@ def compute_max_robustness_radius(
 ) -> Tuple[int, List[VerifyReport]]:
     """Compute maximum robustness radius via binary search (QVIP Algorithm 1).
 
-    Finds the largest r such that the QNN is robust w.r.t. R̂_p(x, r).
+    Finds the largest r for which robustness w.r.t. R̂_p(x, r) is *proved*.
+    An UNKNOWN verdict counts as not proved, so the result is a safe lower
+    bound; it is the exact radius if no report is UNKNOWN.
 
     Args:
         qnn: quantized neural network
@@ -622,6 +477,8 @@ def compute_max_robustness_radius(
         Tuple of (max_robust_radius, list of reports from binary search)
     """
     reports = []
+    if max_radius < 1:
+        return 0, reports
 
     # First check r=1
     report = verify_robustness(qnn, x, true_class, radius=1, norm=norm)
@@ -665,8 +522,10 @@ def verify_quantization_safety(
     """Verify that quantization preserves classification for a given input.
 
     Quantizes the float model, then verifies the QNN is locally robust
-    at the quantized input. This directly answers: "does the INT8 model
-    on SNAX GeMM agree with the float32 model?"
+    at the quantized input with the *float* model's class. With radius=0 this
+    answers: "does the quantized model agree with the float model here?"
+
+    Biases share config_w with the weights, so they must fit its range.
 
     Args:
         weights_float: float weight matrices per layer

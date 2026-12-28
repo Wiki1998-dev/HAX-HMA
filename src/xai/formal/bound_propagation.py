@@ -57,17 +57,19 @@ class LayerSpec:
     """Specification of a single network layer.
 
     Attributes:
-        layer_type: one of 'linear', 'relu', 'clamp'
+        layer_type: one of 'linear', 'rescale', 'relu', 'clamp'
         weights: weight matrix for linear layers (out, in)
         bias: bias vector for linear layers (out,)
         clamp_lb: lower clamp bound (for quantized clamp layers)
         clamp_ub: upper clamp bound (for quantized clamp layers)
+        shift: right shift for fixed-point rescale layers
     """
     layer_type: str
     weights: Optional[np.ndarray] = None
     bias: Optional[np.ndarray] = None
     clamp_lb: Optional[float] = None
     clamp_ub: Optional[float] = None
+    shift: int = 0
 
 
 def propagate_linear(bounds: Bounds, W: np.ndarray, b: np.ndarray) -> Bounds:
@@ -134,6 +136,12 @@ def propagate_clamp(bounds: Bounds, clamp_lb: float, clamp_ub: float) -> Bounds:
     return Bounds(lb=lb, ub=ub)
 
 
+def propagate_rescale(bounds: Bounds, shift: int) -> Bounds:
+    """Propagate intervals through y = floor(x / 2^shift) (monotone)."""
+    scale = 2.0 ** -shift
+    return Bounds(lb=np.floor(bounds.lb * scale), ub=np.floor(bounds.ub * scale))
+
+
 def propagate_quantize(bounds: Bounds, config: QuantConfig) -> Bounds:
     """Propagate intervals through quantization: û = clamp(floor(2^F * u), C^lb, C^ub).
 
@@ -169,6 +177,8 @@ def propagate_network(
     for layer in layers:
         if layer.layer_type == 'linear':
             current = propagate_linear(current, layer.weights, layer.bias)
+        elif layer.layer_type == 'rescale':
+            current = propagate_rescale(current, layer.shift)
         elif layer.layer_type == 'relu':
             current = propagate_relu(current)
         elif layer.layer_type == 'clamp':

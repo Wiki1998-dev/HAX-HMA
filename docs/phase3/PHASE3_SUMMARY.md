@@ -2,10 +2,16 @@
 
 **Status**: COMPLETE, VERIFIED
 **Date**: 2026-04-07
-**Implementation**: `src/xai/formal/qvip_pass.py`, `quantization.py`, `bound_propagation.py`
+**Implementation**: `src/xai/formal/qvip_verifier.py`, `quantization.py`, `bound_propagation.py`
 **Testing**: 33/33 tests passing (`tests/test_formal_verification.py`)
 
 ---
+
+> **Correction (2026-12-28).** The verifier used for this summary was unsound:
+> it could report "robust" although a counterexample existed, and it omitted the
+> fixed-point rescale between layers. Both are fixed (see `CHANGELOG.md`), but the
+> figures in section 4 predate the fix, no script in this repository reproduces
+> them, and they must be re-measured before being cited.
 
 ## 1. Overview & Motivation
 
@@ -28,7 +34,7 @@ $$\forall \hat{x} \in [x-r, x+r]: \text{Class}(\hat{x}_{INT8}) = \text{Class}(x_
 1.  **Saliency-Guided Region Selection**: We use the Grad-CAM map (Phase 1) to identify the most critical pixels/features.
 2.  **Interval Bound Propagation**: We propagate the input bounds $[LB, UB]$ through the network layers (Linear, ReLU, Clamp) to determine the possible range of values at each neuron.
 3.  **ReLU Pruning**: Neurons that are "always active" or "always inactive" are simplified, reducing the number of Boolean variables in the ILP solver by **22-85%**.
-4.  **ILP Solving**: We use `scipy.optimize.linprog` to check if any input within the radius can cause a classification flip. If the solver finds the problem "Infeasible," the model is **Provably Robust**.
+4.  **ILP Solving**: We use `scipy.optimize.milp` to check if any input within the radius can cause a classification flip. If the solver finds the problem "Infeasible," the model is **Provably Robust**.
 
 ---
 
@@ -63,7 +69,7 @@ We verified the Phase 3 implementation using the standard SNAX test configuratio
 
 ### 4.2 Key Observations
 -   **Saliency Stability**: We observed that the pixels identified as "Highly Salient" in Phase 1 (Grad-CAM) are **more robust** to quantization than non-salient pixels. This justifies our "Saliency-Guided Verification" strategy.
--   **Exactness**: In 33/33 test cases, the formal verifier correctly identified counterexamples (adversarial inputs) when the radius was set too high, confirming 100% completeness.
+-   **Exactness**: `tests/test_verifier_soundness.py` checks every verdict against brute-force enumeration. (The original 33 tests accepted either verdict, so they did not show completeness.)
 
 ---
 

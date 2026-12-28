@@ -2,7 +2,7 @@
 
 **Status**: COMPLETE — Python reference implementation, 33/33 tests passing
 **Date**: 2026-04-07
-**Platform**: Host-side Python (scipy.optimize.linprog for ILP/LP solving)
+**Platform**: Host-side Python (scipy.optimize.milp / HiGHS for ILP solving)
 
 ## Motivation
 
@@ -127,21 +127,20 @@ Verification pipeline:
 1. Compute input bounds for attack radius r
 2. Propagate bounds through network (interval analysis)
 3. If output bounds alone prove robustness → return ROBUST
-4. Otherwise, solve LP relaxation for each adversarial class
-5. For 2-layer networks: triangle relaxation for crossing ReLU neurons
-6. If LP says no adversarial input exists → ROBUST
-7. If LP finds candidate → verify exactly on QNN → NOT_ROBUST or ROBUST
+4. Small input regions (≤100K points): enumerate exactly
+5. Otherwise, solve one exact integer program per adversarial class (any depth)
+6. Infeasible for every class → ROBUST
+7. Feasible → re-check the point on the QNN → NOT_ROBUST; if the solver hits
+   its limit or the point does not check out → UNKNOWN, never ROBUST
 
-**LP relaxation** (triangle relaxation for ReLU):
+**Exact encoding** of `y = clip(z, lo, hi)` (ReLU + INT8 saturation) for
+`z ∈ [l, u]`, with Booleans `low`, `high`:
 ```
-For crossing neuron with pre-activation bounds [l, u]:
-    y ≥ 0
-    y ≥ x
-    y ≤ u·(x - l) / (u - l)
+z ≤ y + (u - hi)·high        y ≤ z + (lo - l)·low
+y ≥ lo + (hi - lo)·high      y ≤ hi - (hi - lo)·low
 ```
-
-**Enumeration fallback**: For small input spaces (≤100K points), exact
-enumeration is faster and complete.
+The fixed-point rescale `z = floor(acc / 2^s)` is `0 ≤ acc - 2^s·z ≤ 2^s - 1`.
+Output saturation and argmax tie-breaking (lowest index wins) are encoded too.
 
 ## Test Coverage
 

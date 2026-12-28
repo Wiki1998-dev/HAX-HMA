@@ -103,21 +103,26 @@ def quantize_symmetric(x: np.ndarray, bits: int = 8) -> Tuple[np.ndarray, float]
 
     Args:
         x: float array to quantize
-        bits: bit width (default 8 for INT8)
+        bits: bit width in [2, 32] (default 8 for INT8)
 
     Returns:
-        Tuple of (quantized int array, scale factor)
+        Tuple of (quantized int array, scale factor). The array uses the
+        narrowest of int8 / int16 / int32 that holds ``bits`` bits.
     """
+    if not 2 <= bits <= 32:
+        raise ValueError(f"bits must be in [2, 32], got {bits}")
+    dtype = np.int8 if bits <= 8 else np.int16 if bits <= 16 else np.int32
     qmax = 2 ** (bits - 1) - 1
     qmin = -(2 ** (bits - 1))
 
     abs_max = np.max(np.abs(x))
     if abs_max == 0:
-        return np.zeros_like(x, dtype=np.int8), 1.0
+        return np.zeros_like(x, dtype=dtype), 1.0
 
-    scale = abs_max / qmax
-    x_q = np.clip(np.round(x / scale), qmin, qmax).astype(np.int8)
-    return x_q, float(scale)
+    # float64: float32 cannot represent every level above 24 bits
+    scale = float(abs_max) / qmax
+    x_q = np.clip(np.round(np.asarray(x, dtype=np.float64) / scale), qmin, qmax).astype(dtype)
+    return x_q, scale
 
 
 def dequantize_symmetric(x_q: np.ndarray, scale: float) -> np.ndarray:
