@@ -19,6 +19,9 @@
 - `run_inference_gemmx.sh` exits non-zero if a layer fails to build or simulate.
 - README: keyword spotting / visual wake words status, and the cause of the audio attribution error.
 
+### Removed
+- `docs/RESEARCH_PAPER_DRAFT.md`.
+
 ### Added
 - `tests/test_verifier_soundness.py` (verdicts vs brute force) and `tests/test_review_regressions.py`.
 

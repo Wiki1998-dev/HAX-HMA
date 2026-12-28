@@ -118,7 +118,6 @@ Clock cycles in the simulator. At 100 MHz, 1 million cycles = 10 ms.
 | `src/xai/` | Python reference implementations: Grad-CAM, SHAP, formal verification, rule extraction, cost model. |
 | `tests/` | Python test suite (343 tests). |
 | `docs/gemmx/BENCHMARK.md` | **Start here for results.** Links to the detailed write-up of each experiment. |
-| `docs/RESEARCH_PAPER_DRAFT.md` | Paper draft. |
 | `CHANGELOG.md` | What changed and when. |
 
 ## How to reproduce
