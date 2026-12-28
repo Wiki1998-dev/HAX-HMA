@@ -12,8 +12,8 @@ mask of "critical" weights and a per-element bit-width policy.  The
 QVIP verifier then focuses ILP work on the critical slice only.
 
 References:
-    - ECQ×: Guillard et al., "Explanation-guided Quantization",
-      arXiv:2109.04236
+    - ECQx: Becking et al., "ECQx: Explainability-Driven Quantization for
+      Low-Bit and Sparse DNNs", arXiv:2109.04236
     - QVIP (Zhang et al., ASE'22): tooling we plug the mask into
 """
 

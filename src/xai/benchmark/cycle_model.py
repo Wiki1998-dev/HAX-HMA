@@ -177,10 +177,10 @@ def estimate_head_cycles(
 def _final_feature_elems(model: ModelSpec) -> int:
     """Spatial x channel element count of the Grad-CAM hook layer.
 
-    This counts the elements XAI operates on — e.g. the 4x4x16 = 256
+    This counts the layer's *output* elements, which XAI operates on — e.g. the 4x4x16 = 256
     elements of the final conv of the GAP+FC test model.
     """
-    return model.final_feature_layer.feature_map_elems
+    return model.final_feature_layer.activation_elems
 
 
 _GEMM_KINDS = ("conv", "depthwise_conv", "fc", "attention", "ffn")

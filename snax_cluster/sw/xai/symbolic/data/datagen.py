@@ -90,10 +90,13 @@ def generate_data(n_features: int, n_classes: int, n_train: int,
 
     # Test inputs that the SNAX kernel will run.
     X_test = rng.uniform(0.0, 1.0, size=(n_test, n_features)).astype(np.float32)
-    py_preds = rules.predict_batch(X_test).astype(np.int32)
 
     # Pre-scale test inputs to fixed-point int32, matching the C kernel.
     X_test_int = np.round(X_test * scale).astype(np.int32)
+
+    # Golden predictions on exactly the values the kernel sees; predicting on
+    # the unrounded inputs could differ next to a split threshold.
+    py_preds = rules.predict_batch(X_test_int / scale).astype(np.int32)
 
     # Generate the C function from the rules.
     c_kernel = export_to_c_inline(

@@ -26,17 +26,20 @@ if [ ${#layers[@]} -eq 0 ]; then
 fi
 
 cd "$SNAX"
+failed=0
 for L in "${layers[@]}"; do
   launches=$(grep -oE 'launches_per_layer: [0-9]+' "$PARAMS/$L.hjson" | grep -oE '[0-9]+$')
   rm -rf "$APP/build"
   if ! pixi run make -s -C "$APP" CFG_OVERRIDE=cfg/snax_KUL_cluster.hjson LAYER="$L" all >/dev/null 2>"${TMPDIR:-/tmp}/inference_gemmx_$L.build.log"; then
-    echo "$L BUILD-FAILED (see ${TMPDIR:-/tmp}/inference_gemmx_$L.build.log)"; continue
+    echo "$L BUILD-FAILED (see ${TMPDIR:-/tmp}/inference_gemmx_$L.build.log)"; failed=1; continue
   fi
   out=$(cd target/snitch_cluster && timeout "$SIM_TIMEOUT" ./bin/snitch_cluster.vlt \
         "$SNAX/$APP/build/inference_gemmx_$L.elf" 2>&1)
   rc=$?
+  [ "$rc" -eq 0 ] || failed=1
   rm -f target/snitch_cluster/logs/trace_chip_*.dasm
   count=$(grep -oE 'layers_with_this_shape: [0-9]+' "$PARAMS/$L.hjson" | grep -oE '[0-9]+$')
   echo "== $L (launches/layer: ${launches:-1}, layers with this shape: ${count:-1}, sim rc=$rc)"
   echo "$out" | grep -E '^\[(LAYER|GAP) warm\]'
 done
+exit "$failed"

@@ -1,5 +1,27 @@
 # Changelog
 
+## 2026-12-28: Verifier soundness and review fixes
+
+### Fixed
+- **Robustness verifier could "prove" non-robust networks.** The LP path returned ROBUST
+  when a possible attack could not be confirmed, and INT8 saturation was ignored. In 1,600 random small
+  networks, 99 were wrongly proved robust. Replaced by an exact integer program (any depth, saturation,
+  tie-breaking); undecided cases are now UNKNOWN. Earlier ROBUST verdicts should be re-run.
+- `QNN.forward` omitted the fixed-point rescale between layers. With 4 fractional bits, agreement with the
+  float model rises from 60% to 96% (random 2-layer networks).
+- `norm="l1"` / `"l2"` silently used the L-infinity box and could return counterexamples outside the ball.
+- `quantize_symmetric` overflowed int8 for more than 8 bits.
+- Generated C rules rounded thresholds instead of flooring them, so inputs one LSB above a split could take
+  the wrong branch. `symbolic/data/datagen.py` now computes golden predictions on the quantized inputs.
+- `faithfulness_score` deleted the whole image when a fraction was below one pixel.
+- ToyAdmos runner: `backbone_fn` skipped the bottleneck ReLU that `forward_fn` applies.
+- ToyAdmos cost estimate counted 128 bottleneck inputs instead of its 8 features (SHAP 31.8M -> 31.7M).
+- `run_inference_gemmx.sh` exits non-zero if a layer fails to build or simulate.
+- README: keyword spotting / visual wake words status, and the cause of the audio attribution error.
+
+### Added
+- `tests/test_verifier_soundness.py` (verdicts vs brute force) and `tests/test_review_regressions.py`.
+
 ## 2026-11-19: Reviewer experiments
 
 ### Added

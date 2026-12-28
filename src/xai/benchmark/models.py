@@ -119,8 +119,7 @@ class LayerSpec:
     def feature_map_elems(self) -> int:
         """Number of elements in the layer's *input* feature map.
 
-        Grad-CAM and SHAP operate on this many activations when hooking
-        into the layer — e.g. a 4×4×16 conv output has 256 elements.
+        XAI hooks the layer *output*; use :attr:`activation_elems` for that.
         """
         h = self.h_input
         w = self.w_input
@@ -266,6 +265,7 @@ def _toyadmos_model() -> ModelSpec:
         n_classes=2,   # normal / anomaly
         layers=layers,
         backbone_end=4,  # bottleneck is the hook layer
+        head_is_linear=False,  # five FC layers with ReLUs in between
     )
 
 

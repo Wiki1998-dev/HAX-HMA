@@ -29,7 +29,7 @@ counters on GAP+FC (E=256, K=16, C=10, N=16):
 |-------|----------:|---------:|-----------:|-------------:|-----:|---------:|
 | GAP+FC (XAI measured) | 12.0k† | 4.8k (40%) | 175.5k | 58.0k (484%) | 12.4s | 47 |
 | ResNet-8 (est.) | 772.4k | 41.9k (5.4%) | 2.58M | 927.7k (120%) | 3600s | 47 |
-| ToyAdmos (est.) | 20.6k | 1.98M | 31.8M | = naive (non-linear head) | 234s | 47 |
+| ToyAdmos (est.) | 20.6k | 1.98M | 31.7M | = naive (non-linear head) | 234s | 47 |
 | MobileBERT-tiny (est.) | 870.9k | 35.6k (4.1%) | 2.53M | 927.7k (107%) | 3600s | 47 |
 
 † planning budget, not a measurement.

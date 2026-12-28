@@ -18,6 +18,7 @@ so it can be dropped into a SNAX application without changes.
 
 from __future__ import annotations
 
+import math
 from typing import List
 
 from .rule_extractor import ExtractedRules, TreeNode
@@ -26,9 +27,10 @@ from .rule_extractor import ExtractedRules, TreeNode
 def _format_threshold_int(threshold: float, scale: int = 1024) -> int:
     """Quantize a float threshold to fixed-point integer.
 
-    The C kernel works on int32 inputs. Thresholds are scaled by `scale`
-    so a comparison `x <= threshold` becomes `(x * scale) <= int_threshold`,
-    or equivalently the inputs are pre-scaled to match.
+    The C kernel works on int32 inputs X that represent X / scale. For
+    integer X, ``X / scale <= threshold`` is equivalent to
+    ``X <= floor(threshold * scale)``, so the threshold must be floored:
+    rounding up would send X = threshold + 1 LSB down the wrong branch.
 
     Args:
         threshold: floating-point threshold from the trained tree
@@ -37,7 +39,7 @@ def _format_threshold_int(threshold: float, scale: int = 1024) -> int:
     Returns:
         Integer threshold
     """
-    return int(round(threshold * scale))
+    return math.floor(threshold * scale)
 
 
 def export_to_c_inline(

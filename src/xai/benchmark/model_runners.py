@@ -372,8 +372,7 @@ def build_toyadmos(seed: int = 42) -> ModelRunner:
         h = x[0].flatten().astype(np.float32)
         for i in range(bottleneck_idx + 1):
             h = h @ fc_weights[i] + fc_biases[i]
-            if i < bottleneck_idx:
-                h = _relu(h)
+            h = _relu(h)  # the bottleneck has a ReLU too, as in _run_all
         return h.reshape(1, -1)  # (1, 8)
 
     def head_fn(features):
@@ -385,7 +384,11 @@ def build_toyadmos(seed: int = 42) -> ModelRunner:
         return h.reshape(1, -1)
 
     def head_grad_fn(features, target_class):
-        """Numerical gradient of head output w.r.t. bottleneck features."""
+        """Numerical gradient of the summed reconstruction w.r.t. the bottleneck.
+
+        ``target_class`` is ignored: the anomaly score that forward_fn returns
+        as logit 1 also needs the input, which this interface does not carry.
+        """
         eps = 1e-4
         f = features.flatten().astype(np.float32)
         base_out = head_fn(f).flatten()
@@ -394,7 +397,6 @@ def build_toyadmos(seed: int = 42) -> ModelRunner:
             f_p = f.copy()
             f_p[j] += eps
             out_p = head_fn(f_p).flatten()
-            # Use reconstruction output (index depends on target_class)
             grad[j] = (out_p.sum() - base_out.sum()) / eps
         return grad.reshape(features.shape).astype(np.float32)
 

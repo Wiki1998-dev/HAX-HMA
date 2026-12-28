@@ -173,8 +173,13 @@ def faithfulness_score(
         top_k_fractions = [0.1, 0.2, 0.5]
 
     H, W = input_tensor.shape[1], input_tensor.shape[2]
-    flat_saliency = saliency.flatten()
-    total_pixels = len(flat_saliency)
+    if saliency.shape != (H, W):
+        raise ValueError(
+            f"saliency shape {saliency.shape} must match the input's spatial "
+            f"shape {(H, W)}; see upsample_saliency()"
+        )
+    order = np.argsort(-saliency.flatten())  # most salient first
+    total_pixels = len(order)
 
     logits_original, _ = forward_fn(input_tensor)
     original_score = logits_original[0, target_class]
@@ -183,7 +188,7 @@ def faithfulness_score(
 
     for frac in top_k_fractions:
         k = int(frac * total_pixels)
-        top_indices = np.argsort(flat_saliency)[-k:]  # top-K most salient
+        top_indices = order[:k]  # empty for k = 0 (a [-k:] slice would be all)
 
         masked = input_tensor.copy()
         mask_2d = np.zeros(H * W, dtype=bool)
@@ -192,6 +197,6 @@ def faithfulness_score(
         masked[0, mask_2d, :] = 0.0  # zero out most salient pixels
 
         logits_masked, _ = forward_fn(masked)
-        scores[f"top_{int(frac*100)}pct_deleted"] = float(logits_masked[0, target_class])
+        scores[f"top_{round(frac * 100)}pct_deleted"] = float(logits_masked[0, target_class])
 
     return scores

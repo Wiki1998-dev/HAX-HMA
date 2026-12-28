@@ -91,7 +91,7 @@ Clock cycles in the simulator. At 100 MHz, 1 million cycles = 10 ms.
 |---|---|
 | **1. Overhead < 20%** | **Met by Grad-CAM** (+7.2%).<br> **Not met by IG / SHAP** (10× to 112×). They need 16 full forward + backward passes, so they cannot fit in 20%.<br>IG / SHAP may still be practical where time allows: for the audio detector, a full explanation uses about 3% of the real-time budget. |
 | **2. Utilisation > 90%** |  **Not met.** The accelerator is busy 55–67% of the time during inference and 21–26% during IG / SHAP.<br>The main bottleneck is no longer the accelerator but work it cannot do: applying the ReLU "on/off" masks in the backward pass runs on the small processors and takes about half the time. |
-| **3. Faithful 8-bit explanations** |  **Grad-CAM: near perfect** (r = 0.997).<br>**Image model IG / SHAP: good** (r = 0.92–0.95).<br> **Audio model: weaker** (r ≈ 0.7). Its 10 stacked fully-connected layers lose precision at each 8-bit backward step. |
+| **3. Faithful 8-bit explanations** |  **Grad-CAM: near perfect** (r = 0.997).<br>**Image model IG / SHAP: good** (r = 0.92–0.95).<br> **Audio model: weaker** (r ≈ 0.7). The error comes from the 8-bit forward pass through its 10 stacked fully-connected layers. |
 
 **Takeaways:**
 1. Cheap explanations like Grad-CAM can run on a tiny accelerator almost for free.
@@ -100,9 +100,9 @@ Clock cycles in the simulator. At 100 MHz, 1 million cycles = 10 ms.
 
 ## 7. Not done yet
 
-- **Two other MLPerf Tiny models** (keyword spotting, visual wake words) are not implemented on the accelerator.
+- **IG / SHAP for the other two MLPerf Tiny models** (keyword spotting, visual wake words). Both already run inference and Grad-CAM on the accelerator (+12.0% and +0.8%, see `docs/gemmx/MOBILE_GEMMX.md`).
 - **The ReLU-mask bottleneck** is not yet optimised.
-- **16-bit gradients** for the audio model, which would likely improve its explanation accuracy.
+- **Better audio explanations.** The error comes from the 8-bit forward pass; 16-bit gradients were tested and do not help (`docs/REVIEW_EXPERIMENTS.md`).
 - **Earlier work (Phases 1–5 below)** ran explanations on the RISC-V processor alone, or on the host PC. It is kept for comparison.
 
 ---
@@ -116,7 +116,7 @@ Clock cycles in the simulator. At 100 MHz, 1 million cycles = 10 ms.
 | `snax_cluster/sw/xai/{gradcam,shap,shap_gemmx,inference_gemmx}/` | Earlier, smaller experiments. |
 | `scripts/` | Dataset preparation, fidelity measurements, cluster-mode switching. |
 | `src/xai/` | Python reference implementations: Grad-CAM, SHAP, formal verification, rule extraction, cost model. |
-| `tests/` | Python test suite (279 tests). |
+| `tests/` | Python test suite (343 tests). |
 | `docs/gemmx/BENCHMARK.md` | **Start here for results.** Links to the detailed write-up of each experiment. |
 | `docs/RESEARCH_PAPER_DRAFT.md` | Paper draft. |
 | `CHANGELOG.md` | What changed and when. |
