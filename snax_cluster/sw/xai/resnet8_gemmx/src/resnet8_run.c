@@ -27,6 +27,8 @@ int main() {
     uint8_t *l1 = (uint8_t *)snrt_l1_next();
     const int core0 = snrt_global_core_idx() == 0;
     const int dm = snrt_is_dm_core();
+    snrt_cluster_hw_barrier();
+    uint32_t e2e_start = snrt_mcycle();
     if (dm) {
         snrt_dma_start_1d(l1, prog_image, PROG_IMAGE_BYTES);
         snrt_dma_wait_all();
@@ -65,6 +67,7 @@ int main() {
                     int8_t v = lg[(i / 8) * 64 + (i % 8)];
                     if (v > best || pred < 0) { best = v; pred = i; }
                 }
+#ifndef INFERENCE_ONLY
                 int8_t *al = (int8_t *)(l1 + st->b);    // B blocks kt=0..7, column 0
                 int32_t sum = 0;
                 for (int k = 0; k < 64; k++) {
@@ -74,6 +77,7 @@ int main() {
                 }
                 int32_t *ct = (int32_t *)(l1 + st->c);
                 for (int i = 0; i < 64; i++) ct[i] = -st->d * sum;
+#endif
             }
             snrt_cluster_hw_barrier();
         }
@@ -129,10 +133,15 @@ int main() {
     }
     uint32_t t_end = snrt_mcycle();
     snrt_cluster_hw_barrier();
+    uint32_t elapsed = snrt_mcycle() - e2e_start;
 
     uint32_t err = 0;
     if (dm) printf("[DMA] input placement + first tile: %u cycles\n", t_in);
     if (core0) {
+        printf("[E2E] %u cycles\n", elapsed);
+        err += pred != PROG_EXPECTED_CLASS;
+        printf("check class %s (got %d expected %d)\n",
+               pred == PROG_EXPECTED_CLASS ? "OK" : "FAIL", pred, PROG_EXPECTED_CLASS);
         printf("[TOTAL] %u cycles, %d steps: config=%u run=%u core-ops=%u, predicted class %d\n",
                t_end - t_start, PROG_N_STEPS, cfg, run, core_ops, pred);
         for (int p = 0; p < N_PHASES; p++)

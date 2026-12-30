@@ -56,6 +56,8 @@ int main() {
     uint8_t *l1 = (uint8_t *)snrt_l1_next();
     const int core0 = snrt_global_core_idx() == 0;
     const int dm = snrt_is_dm_core();
+    snrt_cluster_hw_barrier();
+    uint32_t e2e_start = snrt_mcycle();
     if (dm) {
         snrt_dma_start_1d(l1, prog_image, PROG_IMAGE_BYTES);
         snrt_dma_start_1d(l1 + prog_blob_dst[PROG_FIRST_BLOB],
@@ -184,9 +186,14 @@ int main() {
     }
     uint32_t t_end = snrt_mcycle();
     snrt_cluster_hw_barrier();
+    uint32_t elapsed = snrt_mcycle() - e2e_start;
 
     uint32_t err = 0;
     if (core0) {
+        printf("[E2E] %u cycles\n", elapsed);
+        err += pred != PROG_EXPECTED_CLASS;
+        printf("check class %s (got %d expected %d)\n",
+               pred == PROG_EXPECTED_CLASS ? "OK" : "FAIL", pred, PROG_EXPECTED_CLASS);
         printf("[TOTAL] %u cycles, %d samples x %d steps: config=%u run=%u mask=%u dma2d=%u "
                "attr=%u, explained class %d\n",
                t_end - t_start, PROG_SAMPLES, PROG_N_STEPS, cfg, run, mask_c, dma_c, attr_c, pred);

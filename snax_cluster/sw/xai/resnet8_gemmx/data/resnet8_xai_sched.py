@@ -517,6 +517,7 @@ def _prefetch_plan(prog: Program) -> List[int]:
 def emit(prog: Program, title: str) -> str:
     launches = [s.launch for s in prog.steps if s.launch is not None]
     out = ["#include <stdint.h>", "", f"// {title}"] + [f"// {k}: {v}" for k, v in prog.info.items()]
+    out.append(f"#define PROG_EXPECTED_CLASS {int(prog.info['predicted'])}")
     out.append(c_bytes("prog_image", prog.image))
     out.append(f"#define PROG_IMAGE_BYTES {prog.image.size}")
     out.append(emit_cfg_code(launches, True, "cfg"))

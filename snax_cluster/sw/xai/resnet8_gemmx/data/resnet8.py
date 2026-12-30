@@ -409,6 +409,7 @@ PHASES = ["conv", "add", "fill", "head", "gradcam"]
 def emit(prog: Program, title: str) -> str:
     launches = [s.launch for s in prog.steps if s.launch is not None]
     out = ["#include <stdint.h>", "", f"// {title}"] + [f"// {k}: {v}" for k, v in prog.info.items()]
+    out.append(f"#define PROG_EXPECTED_CLASS {int(prog.info['predicted'])}")
     out.append(c_bytes("prog_image", prog.image))
     out.append(f"#define PROG_IMAGE_BYTES {prog.image.size}")
     out.append(c_bytes("prog_img", prog.img_l3.reshape(-1)))
@@ -480,4 +481,11 @@ if __name__ == "__main__":
     img, label = load_image(int(os.environ.get("R8_SAMPLE", "0")))
     prog = build(M, img)
     prog.info["label"] = str(label)
-    print(emit(prog, "ResNet-8 inference + Grad-CAM on GeMMX (pretrainedResnet_quant, CIFAR-10)"))
+    if os.environ.get("R8_METHOD") == "inference":
+        # Keep the same input image and placement. Stop after argmax.
+        assert prog.steps[-1].post[0] == "cam" and prog.steps[-2].post[0] == "alpha"
+        prog.steps.pop()
+        prog.checks = [check for check in prog.checks if check[0] != "cam"]
+        prog.info["launches"] = str(sum(s.launch is not None for s in prog.steps))
+        print("#define INFERENCE_ONLY 1")
+    print(emit(prog, "ResNet-8 on GeMMX (pretrainedResnet_quant, CIFAR-10)"))

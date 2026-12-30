@@ -29,9 +29,11 @@ t=target/snitch_cluster
 exec > >(tee ../build.log) 2>&1
 pixi --version
 pixi install --locked
+pixi run make -C "$t" CFG_OVERRIDE="$cfg" rtl-gen
 pixi run make -C "$t" CFG_OVERRIDE="$cfg" bin/snitch_cluster.vlt
 cp "$t/bin/snitch_cluster.vlt" "$t/bin/snitch_cluster.kul.vlt"
 ../scripts/snax_cluster_mode.sh gemmx
+pixi run make -C "$t/sw/math" CFG_OVERRIDE="$cfg" all
 pixi run make -C "$t/sw/snax/gemmx" CFG_OVERRIDE="$cfg" all
 mkdir -p run/logs
 for i in 0 1; do ln -s /dev/null "run/logs/trace_chip_00_hart_0000$i.dasm"; done
@@ -44,16 +46,20 @@ run_app() {
     if [[ $app == toyadmos_gemmx ]]; then
         for mode in 0 1 2; do grep -Eq "mode $mode: total=[1-9][0-9]* .*all checks OK" "../$name.log"; done
     else
-        grep -Eq 'check .*OK' "../$name.log"
+        grep -Eq 'check class +OK' "../$name.log"
         grep -Eq '\[E2E\] [1-9][0-9]* cycles' "../$name.log"
         if [[ $name == resnet8_*_n16_* ]]; then
-            grep -Eq 'check class +OK' "../$name.log"
             grep -Eq 'check attr +OK' "../$name.log"
+        else
+            grep -Eq 'check logits +OK' "../$name.log"
+            grep -Eq 'check add3 +OK' "../$name.log"
+            if [[ $name == resnet8_gemmx_* ]]; then grep -Eq 'check cam +OK' "../$name.log"; fi
         fi
     fi
 }
 run_app toyadmos_gemmx toyadmos_gemmx_test_patterns PROG=test_patterns
 if [[ ${1:-} == --resnet ]]; then
+    run_app resnet8_gemmx resnet8_inference_s1 R8_SAMPLE=1 R8_METHOD=inference
     run_app resnet8_gemmx resnet8_gemmx_s1 R8_SAMPLE=1
     for m in ig shap; do
         run_app resnet8_gemmx "resnet8_${m}_n16_s1" R8_SAMPLE=1 R8_METHOD="$m" R8X_N=16
