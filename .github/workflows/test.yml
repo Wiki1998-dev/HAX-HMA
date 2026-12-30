@@ -1,0 +1,23 @@
+name: Host and schedule checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  host:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install -r requirements-test.txt
+      - if: runner.os == 'Linux'
+        run: |
+          bash scripts/bootstrap_snax.sh --stage-only
+          echo "PYTHONPATH=$(echo "$PWD"/.build/run.*/snax_cluster/util/sim)" >> "$GITHUB_ENV"
+      - run: python -m pytest tests -q -rs
+      - if: runner.os == 'Linux'
+        run: python snax_cluster/sw/xai/toyadmos_gemmx/data/test_patterns.py > /dev/null

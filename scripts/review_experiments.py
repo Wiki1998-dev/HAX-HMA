@@ -28,7 +28,6 @@ for p in ("snax_cluster/sw/xai/resnet8_gemmx/data", "snax_cluster/sw/xai/toyadmo
           "snax_cluster/sw/xai/mobile_gemmx/data", "scripts"):
     sys.path.insert(0, os.path.join(ROOT, p))
 CACHE = os.path.join(ROOT, "external/review")
-os.makedirs(CACHE, exist_ok=True)
 N_BOOT = 10_000
 BOOT_SEED = 0
 
@@ -1024,7 +1023,10 @@ _DELINS: Dict[str, np.ndarray] = {}
 
 def item13(a) -> None:
     _DELINS.update(_r8_cache(a.images))
-    res = pool_map(_r8_delins, list(range(a.images)), a.workers)
+    # Spawned workers do not inherit the populated parent cache.
+    import multiprocessing as mp
+    workers = a.workers if mp.get_start_method() == "fork" else 1
+    res = pool_map(_r8_delins, list(range(a.images)), workers)
     print(f"ResNet-8 deletion / insertion AUC, {a.images} images, float32 dequantised model, softmax "
           "probability of the predicted class; pixels ranked by the channel-summed attribution "
           "(descending), 32 steps of 32 pixels; deletion fills black, insertion starts from a Gaussian blur "
@@ -1141,4 +1143,5 @@ if __name__ == "__main__":
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--images", type=int, default=200, help="ResNet-8 images (r8 / 2 / 4 / 5 / 13); 50 for r8sweep / 9 / 10 / 11")
     a = ap.parse_args()
+    os.makedirs(CACHE, exist_ok=True)
     ITEMS[a.item](a)

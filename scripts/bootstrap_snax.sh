@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
-rev=$(cat scripts/snax.rev)
+rev=$(tr -d '\r\n' < scripts/snax.rev)
 mkdir -p .build
 stage=$(mktemp -d "$root/.build/run.XXXXXXXX")
 echo "Integration directory $stage"
@@ -16,12 +16,12 @@ test "$(git -C "$stage/snax_cluster" rev-parse HEAD)" = "$rev"
 # Export exactly the committed overlay, including file modes.
 git archive HEAD scripts snax_cluster | tar -x -C "$stage"
 git rev-parse HEAD > "$stage/project.rev"
+test -f "$stage/snax_cluster/util/sim/snax_utils.py"
+test -f "$stage/snax_cluster/target/snitch_cluster/cfg/snax_KUL_cluster.hjson"
 if [[ ${1:-} == --stage-only ]]; then exit 0; fi
 ln -s "$root/.venv" "$stage/.venv"
 ln -s "$root/external" "$stage/external"
 cd "$stage"
-test -f snax_cluster/util/sim/snax_utils.py
-test -f snax_cluster/target/snitch_cluster/cfg/snax_KUL_cluster.hjson
 test -x .venv/bin/python || { echo "Create the project venv first" >&2; exit 1; }
 cd snax_cluster
 cfg=cfg/snax_KUL_cluster.hjson
@@ -59,9 +59,13 @@ run_app() {
 }
 run_app toyadmos_gemmx toyadmos_gemmx_test_patterns PROG=test_patterns
 if [[ ${1:-} == --resnet ]]; then
+    base=../external/tiny/benchmark/training/image_classification
+    sha256sum ../external/cifar-10-batches-py/{data_batch_1,test_batch} \
+        "$base/perf_samples_idxs.npy" "$base/trained_models/pretrainedResnet_quant.tflite" > ../inputs.sha256
     run_app resnet8_gemmx resnet8_inference_s1 R8_SAMPLE=1 R8_METHOD=inference
     run_app resnet8_gemmx resnet8_gemmx_s1 R8_SAMPLE=1
     for m in ig shap; do
         run_app resnet8_gemmx "resnet8_${m}_n16_s1" R8_SAMPLE=1 R8_METHOD="$m" R8X_N=16
     done
+    ../.venv/bin/python ../scripts/timing_report.py .. | tee ../timing.json
 fi

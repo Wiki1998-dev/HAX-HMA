@@ -1,6 +1,5 @@
 """Regression tests for defects found in the repository review."""
 
-import shutil
 import subprocess
 
 import numpy as np
@@ -43,21 +42,20 @@ def test_fixed_point_threshold_is_exact():
         np.testing.assert_array_equal(X <= T, X / 1024 <= t)
 
 
-@pytest.mark.skipif(shutil.which("cc") is None, reason="needs a C compiler")
 @pytest.mark.parametrize("style", ["inline", "table"])
-def test_generated_c_matches_python_at_thresholds(tmp_path, style):
+def test_generated_c_matches_python_at_thresholds(tmp_path, style, c_compiler):
     """A coarse scale puts many inputs right at the split points."""
     scale, rng = 16, np.random.default_rng(3)
     X = rng.uniform(-1, 1, (400, 3))
     rules = extract_rules(X, np.ones(3), lambda a: (a[:, 0] + a[:, 1] > a[:, 2]).astype(int))
     Xi = rng.integers(-scale, scale + 1, (500, 3))
-    (tmp_path / "r.h").write_text(export_to_c_header(rules, style=style, scale=scale))
+    (tmp_path / "r.h").write_text(export_to_c_header(rules, style=style, scale=scale), encoding="utf-8")
     rows = ",".join("{%d,%d,%d}" % tuple(r) for r in Xi)
     (tmp_path / "m.c").write_text(
         '#include <stdio.h>\n#include "r.h"\n'
         f"static const int32_t X[][3]={{{rows}}};\n"
         f'int main(void){{for(int i=0;i<{len(Xi)};i++)printf("%d\\n",(int)symbolic_predict(X[i]));}}\n')
-    subprocess.run(["cc", "-Wall", "-Werror", "-o", "m", "m.c"], cwd=tmp_path, check=True)
+    subprocess.run([*c_compiler, "-Wall", "-Werror", "-o", "m", "m.c"], cwd=tmp_path, check=True)
     out = subprocess.run([str(tmp_path / "m")], capture_output=True, text=True, check=True).stdout
     np.testing.assert_array_equal(np.array(out.split(), int), rules.predict_batch(Xi / scale))
 

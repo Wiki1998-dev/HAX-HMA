@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import re
 import subprocess
-import shutil
+import sys
 import tempfile
 from pathlib import Path
 
@@ -361,7 +361,7 @@ class TestCExport:
 class TestCCompileAndRun:
     """Compile the exported C code with gcc and check the output matches Python."""
 
-    def _compile_and_run(self, header_code: str, test_input: np.ndarray) -> int:
+    def _compile_and_run(self, c_compiler, header_code: str, test_input: np.ndarray) -> int:
         """Compile header with a driver and run on test_input.
 
         Returns the integer prediction.
@@ -384,11 +384,11 @@ int main(void) {{
 """
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
-            (tmp / "symbolic_rules.h").write_text(header_code)
+            (tmp / "symbolic_rules.h").write_text(header_code, encoding="utf-8")
             (tmp / "driver.c").write_text(driver)
-            binary = tmp / "driver"
+            binary = tmp / ("driver.exe" if sys.platform == "win32" else "driver")
             compile_res = subprocess.run(
-                ["gcc", "-O2", "-o", str(binary),
+                [*c_compiler, "-O2", "-o", str(binary),
                  str(tmp / "driver.c"), f"-I{tmp}"],
                 capture_output=True, text=True,
             )
@@ -402,31 +402,25 @@ int main(void) {{
             return int(run_res.stdout.strip())
 
     def test_inline_compiles_and_runs(
-        self, extracted, simple_data,
+        self, extracted, simple_data, c_compiler,
     ):
         """Inline-style C code compiles and matches Python prediction."""
-        if shutil.which("gcc") is None:
-            pytest.skip("gcc not available")
-
         header = export_to_c_header(extracted, style="inline", scale=1024)
         for i in range(10):
             py_pred = extracted.predict(simple_data[i])
-            c_pred = self._compile_and_run(header, simple_data[i])
+            c_pred = self._compile_and_run(c_compiler, header, simple_data[i])
             assert c_pred == py_pred, (
                 f"Sample {i}: python={py_pred} c={c_pred}"
             )
 
     def test_table_compiles_and_runs(
-        self, extracted, simple_data,
+        self, extracted, simple_data, c_compiler,
     ):
         """Table-style C code compiles and matches Python prediction."""
-        if shutil.which("gcc") is None:
-            pytest.skip("gcc not available")
-
         header = export_to_c_header(extracted, style="table", scale=1024)
         for i in range(10):
             py_pred = extracted.predict(simple_data[i])
-            c_pred = self._compile_and_run(header, simple_data[i])
+            c_pred = self._compile_and_run(c_compiler, header, simple_data[i])
             assert c_pred == py_pred
 
 

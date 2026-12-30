@@ -1,4 +1,17 @@
+import os
+import shutil
 import pytest
+
+
+@pytest.fixture(scope="session")
+def c_compiler():
+    """Accept GCC, Clang or a Zig executable supplied through CC."""
+    for name in (os.environ.get("CC"), "cc", "gcc", "clang", "zig"):
+        path = shutil.which(name) if name else None
+        if path:
+            return [path, "cc"] if os.path.basename(path).lower() in ("zig", "zig.exe") else [path]
+    pytest.skip("needs a C compiler")
+
 
 def pytest_addoption(parser):
     parser.addoption("--snax-sim", action="store_true", default=False,

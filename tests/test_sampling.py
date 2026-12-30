@@ -83,3 +83,38 @@ def test_schedule_matches_evaluator(monkeypatch):
                 with pytest.raises(Captured) as result:
                     sched.main()
                 assert str(result.value) == fingerprint(*expected)
+
+
+def test_full_synthetic_schedule():
+    """Compare the complete four-step IG schedule to independent integer operations."""
+    pytest.importorskip("snax_utils")
+    import resnet8_xai_sched as sched
+    R, RR, X = sched.R, sched.RR, sched.X
+    rng=np.random.default_rng(42)
+    def conv(cin, cout, k=3, stride=1):
+        w=rng.integers(-2,3,(cout,k,k,cin),dtype=np.int8)
+        m,s=R.quantize_multiplier(1/16)
+        bias=(128*w.sum(axis=(1,2,3))+8).astype(np.int32)
+        return R.Conv(w,bias,np.full(cout,m),np.full(cout,s),-128,-128,stride,k//2,True)
+    cs={"conv1":conv(3,16),"b1c1":conv(16,16),"b1c2":conv(16,16)}
+    for i,c in [(2,32),(3,64)]:
+        cs[f"b{i}c1"]=conv(c//2,c,3,2)
+        cs[f"b{i}c2"]=conv(c,c)
+        cs[f"b{i}sc"]=conv(c//2,c,1,2)
+    model=R.Model(cs,[R.Add(1,1,257,*R.quantize_multiplier(.5),-128)]*3,conv(64,10,1),1.,-128)
+    img=rng.integers(0,256,(32,32,3),dtype=np.uint8)
+    p=RR.build(model,img)
+    assert int(p.info["predicted"]) == 4
+    assert "#define PROG_EXPECTED_CLASS 4" in RR.emit(p, "synthetic")
+    bw={name:X.BwdConv(c.W,np.full(c.W.shape[-1],1/16),c.stride) for name,c in cs.items()}
+    scales={key:1. for key in X.GRAD_KEYS+["add3"]}
+    xq=R.quantize_image(img,model)
+    bq,al=X.baselines("ig",model,None,4)
+    prog=sched.build(model,bw,scales,xq,bq,al,4)
+    t,attr,pred=sched.emulate(prog)
+    ref,pr=X.int_attr(xq,bq,al,model,bw,scales)
+    assert pr==pred and np.array_equal(attr,ref)
+    assert np.count_nonzero(attr) > 0
+    prog.checks=[("attr",prog.attr_off,attr.view(np.uint8).reshape(-1))]
+    prog.info["predicted"]=str(pred)
+    assert "#define PROG_EXPECTED_CLASS 4" in sched.emit(prog, "synthetic")
