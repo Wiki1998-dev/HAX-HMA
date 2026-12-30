@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+import shutil
 import tempfile
 from pathlib import Path
 
@@ -404,7 +405,7 @@ int main(void) {{
         self, extracted, simple_data,
     ):
         """Inline-style C code compiles and matches Python prediction."""
-        if subprocess.run(["which", "gcc"], capture_output=True).returncode != 0:
+        if shutil.which("gcc") is None:
             pytest.skip("gcc not available")
 
         header = export_to_c_header(extracted, style="inline", scale=1024)
@@ -419,7 +420,7 @@ int main(void) {{
         self, extracted, simple_data,
     ):
         """Table-style C code compiles and matches Python prediction."""
-        if subprocess.run(["which", "gcc"], capture_output=True).returncode != 0:
+        if shutil.which("gcc") is None:
             pytest.skip("gcc not available")
 
         header = export_to_c_header(extracted, style="table", scale=1024)

@@ -162,7 +162,9 @@ class Program:
 
 def build(M: R.Model, BW: Dict[str, X.BwdConv], S: Dict[str, float], xq: np.ndarray,
           bq: np.ndarray, alpha: np.ndarray, n_samples: int) -> Program:
-    assert alpha[0] == 16, "sample 0 must be x itself (alpha = 16)"
+    if (n_samples not in (4, 8, 16) or len(bq) != n_samples or len(alpha) != n_samples
+            or alpha[0] != 16 or np.any((alpha < 0) | (alpha > 16))):
+        raise ValueError("Invalid fused plan or missing inference endpoint")
     _FC["W"] = np.clip(M.fc.W[:, 0, 0, :], -127, 127).astype(np.int8)
     al = Alloc()
     S_B, S_C, S_A = al.take(SLOT), al.take(SLOT), al.take(SLOT)
@@ -583,18 +585,14 @@ def main() -> None:
     S = X.calibrate(M, BW)
     img, label = RR.load_image(k)
     xq = R.quantize_image(img, M)
-    bq, al = X.baselines(method, M, np.random.default_rng(100 + k))
-    if method == "shap":
-        al[0] = 16                                             # sample 0 = x (fused inference)
-    order = np.argsort(-al, kind="stable")                     # alpha = 16 first
-    bq, al = bq[order], al[order]
-    bq, al = bq[:n], al[:n]
+    bq, al = X.baselines(method, M, np.random.default_rng(100 + k), n)
     prog = build(M, BW, S, xq, bq, al, n)
     t, attr, pred = emulate(prog)
     ref, pr = X.int_attr(xq, bq, al, M, BW, S)
-    assert pr == pred and np.array_equal(attr.astype(np.int64), ref), "schedule != integer reference"
+    if pr != pred or not np.array_equal(attr.astype(np.int64), ref):
+        raise RuntimeError("schedule != integer reference")
     prog.checks = [("attr", prog.attr_off, attr.view(np.uint8).reshape(-1))]
-    prog.info.update(method=method, samples=str(n), image=str(k), label=str(label), predicted=str(pred))
+    prog.info.update(plan_sha256=X.fingerprint(bq, al), method=method, samples=str(n), image=str(k), label=str(label), predicted=str(pred))
     print(emit(prog, f"ResNet-8 {method.upper()} on GeMMX (pretrainedResnet_quant, CIFAR-10)"))
 
 

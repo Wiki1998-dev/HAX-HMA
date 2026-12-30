@@ -17,6 +17,7 @@ Covers:
 from __future__ import annotations
 
 import numpy as np
+import os
 import pytest
 
 from src.xai.benchmark.model_runners import (
@@ -213,7 +214,7 @@ class TestPhase1LRP:
 class TestPhase2SHAP:
     """Gradient SHAP on all models."""
 
-    @pytest.mark.skip(reason="Full gradient SHAP on resnet8 is too slow (~minutes)")
+    @pytest.mark.skipif(os.getenv("RUN_SLOW") != "1", reason="set RUN_SLOW=1 for full SHAP")
     def test_gradient_shap_on_vision(self, vision_runner: ModelRunner):
         """Full gradient SHAP on vision models (small n_samples for speed)."""
         x = vision_runner.sample_input()
@@ -522,7 +523,7 @@ class TestCrossPhaseIntegration:
             mask = ecqx_weight_mask(W, output_saliency, critical_fraction=0.25)
             assert mask.shape == W.shape
 
-    @pytest.mark.skip(reason="ResNet-8 full pipeline too slow (~minutes) for CI")
+    @pytest.mark.skipif(os.getenv("RUN_SLOW") != "1", reason="set RUN_SLOW=1 for full pipeline")
     def test_full_pipeline_resnet8(self):
         """Run all phases on ResNet-8 (the main benchmark model)."""
         runner = build_runner("resnet8", seed=42)

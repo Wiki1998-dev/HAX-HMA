@@ -158,6 +158,7 @@ def _r8_image(k: int) -> Dict[str, np.ndarray]:
     deq = lambda q: (q.astype(np.float64) - M.zp_in) * M.s_in   # noqa: E731
     for m in ("ig", "shap"):
         bq, al = X.baselines(m, M, np.random.default_rng(100 + k))   # seed as the fidelity script
+        out[f"{m}_plan_sha256"] = X.fingerprint(bq, al)
         ai, pred = X.int_attr(xq, bq, al, M, BW, S)
         af = X.float_attr(fwd, xq, bq, al, M, pred)
         orig = X.mask
@@ -200,18 +201,45 @@ def _r8_logit_q(M) -> Tuple[float, int]:
     return float(q["scales"][0]), int(q["zero_points"][0])
 
 
+def cache_manifest(n):
+    """Fingerprint data, calibration and source used by both ResNet caches."""
+    import hashlib
+    import json
+    from pathlib import Path
+    root = Path(ROOT)
+    data = root / "snax_cluster/sw/xai/resnet8_gemmx/data"
+    model = root / "external/tiny/benchmark/training/image_classification"
+    cifar = root / "external/cifar-10-batches-py"
+    inputs = [Path(__file__), *data.glob("*.py"), cifar / "test_batch", cifar / "data_batch_1",
+              model / "perf_samples_idxs.npy", model / "trained_models/pretrainedResnet_quant.tflite",
+              root / "snax_cluster/util/sim/snax_utils.py", root / "scripts/snax.rev"]
+    hashes = {}
+    for path in inputs:
+        with path.open("rb") as stream:
+            hashes[str(path.relative_to(root))] = hashlib.file_digest(stream, "sha256").hexdigest()
+    return json.dumps(dict(images=n, seed=100, calibration=99.5, endpoint=True,
+                           numpy=np.__version__, files=hashes), sort_keys=True)
+
+
+def read_cache(prefix, n):
+    path = os.path.join(CACHE, f"{prefix}_{n}.npz")
+    with np.load(path, allow_pickle=False) as arrays:
+        if "manifest" not in arrays or arrays["manifest"].item() != cache_manifest(n):
+            raise ValueError(f"Stale cache {path}. Regenerate {prefix} for {n} images.")
+        return {key: arrays[key] for key in arrays.files if key != "manifest"}
+
+
 def item_r8(a) -> None:
     res = pool_map(_r8_image, list(range(a.images)), a.workers)
     keys = [k for k in res[0] if k not in ("label",)]
-    np.savez_compressed(os.path.join(CACHE, f"r8_{a.images}.npz"),
+    np.savez_compressed(os.path.join(CACHE, f"r8_{a.images}.npz"), manifest=cache_manifest(a.images),
                         **{k: np.array([r[k] for r in res]) for k in keys},
                         label=np.array([r["label"] for r in res]))
     print(f"cached {a.images} images -> external/review/r8_{a.images}.npz")
 
 
 def _r8_cache(n: int = 200) -> Dict[str, np.ndarray]:
-    d = np.load(os.path.join(CACHE, f"r8_{n}.npz"))
-    return {k: d[k] for k in d.files}
+    return read_cache("r8", n)
 
 
 def _r8_metrics(ai: np.ndarray, af: np.ndarray) -> Tuple[float, float, float, float]:
@@ -748,8 +776,7 @@ def _r8_sweep_image(k: int) -> Dict[str, float]:
     bref = np.stack([deq(R.quantize_image(bg[i], M)) for i in bidx])
     ref_shap = _r8_float_attr_gen(xr, bref, r.uniform(0, 1, 128), pred, fwd)
     for n in (4, 8, 16, 32):
-        den = max(16, n)
-        al = np.arange(1, n + 1) * (den // n)
+        _, al, den = E["X"].plan("ig", n, None, emulator=True)
         bq = np.repeat(black[None], n, 0)
         ai = _r8_int_attr_gen(xq, bq, al, den, pred, E)
         af = _r8_float_attr_gen(xr, deq(bq), al / den, pred, fwd)
@@ -757,8 +784,7 @@ def _r8_sweep_image(k: int) -> Dict[str, float]:
         out[f"ig{n}_ref"] = pearson(cs(ai), cs(ref_ig))
         out[f"ig{n}_fref"] = pearson(cs(af), cs(ref_ig))
         rs = np.random.default_rng(100 + k)
-        idx = rs.choice(len(bg), n, replace=False)
-        als = rs.integers(0, 17, size=n)
+        idx, als, _ = E["X"].plan("shap", n, rs, emulator=True)
         bq = np.stack([R.quantize_image(bg[i], M) for i in idx])
         ai = _r8_int_attr_gen(xq, bq, als, 16, pred, E)
         af = _r8_float_attr_gen(xr, deq(bq), als / 16, pred, fwd)
@@ -788,7 +814,7 @@ def _r8_sweep_image(k: int) -> Dict[str, float]:
 
 def item_r8sweep(a) -> None:
     res = pool_map(_r8_sweep_image, list(range(a.images)), a.workers)
-    np.savez(os.path.join(CACHE, f"r8sweep_{a.images}.npz"), **{k: np.array([r[k] for r in res]) for k in res[0]})
+    np.savez(os.path.join(CACHE, f"r8sweep_{a.images}.npz"), manifest=cache_manifest(a.images), **{k: np.array([r[k] for r in res]) for k in res[0]})
     print(f"cached -> external/review/r8sweep_{a.images}.npz")
 
 
@@ -842,10 +868,10 @@ def _ta_sweep() -> Dict[str, List[float]]:
 
 
 def item9(a) -> None:
-    d = dict(np.load(os.path.join(CACHE, f"r8sweep_{a.images}.npz")))
+    d = read_cache("r8sweep", a.images)
     t = _ta_sweep()
     print(f"Sample-count sweep (emulator). ResNet-8: {a.images} images; ToyAdmos: 100 windows.")
-    print("  IG: alpha = 1/N..1 (N = 32 uses a 1/32 grid); SHAP: N baselines + integer alpha 0..16 (/16), "
+    print("  IG: alpha = 1/N..1 (N = 32 uses a 1/32 grid); SHAP: ResNet-8 fused endpoint, N baselines + integer alpha 0..16 (/16), "
           "seeds rng(100 + k) (ResNet-8) / rng(11 + clip) (ToyAdmos); float32 N = 128 references: "
           "IG 128 steps, SHAP 128 baselines with uniform alpha, seed rng(500 + k / clip)")
     for model, src in (("ResNet-8", d), ("ToyAdmos", t)):
@@ -867,7 +893,7 @@ def item10(a) -> None:
     import resnet8_xai_sched as XS
     import toyadmos as T
     from gemmx_sched import emit_cfg_code
-    d = dict(np.load(os.path.join(CACHE, f"r8sweep_{a.images}.npz")))
+    d = read_cache("r8sweep", a.images)
     t = _ta_sweep()
     print(f"IG faithfulness (int8 vs float32, same baseline, 16 steps). ResNet-8 {a.images} images, ToyAdmos 100 windows")
     for nm in ("black", "mean", "blur"):
@@ -902,7 +928,7 @@ def item10(a) -> None:
 
 
 def item11(a) -> None:
-    d = dict(np.load(os.path.join(CACHE, f"r8sweep_{a.images}.npz")))
+    d = read_cache("r8sweep", a.images)
     t = _ta_sweep()
     print(f"Cheap methods vs float32 IG. ResNet-8 {a.images} images (gradient x input = one sample at x, black baseline)")
     for k, nm in (("gxi_int_vs_ig16", "int8 grad x input vs float32 IG N=16"),
@@ -1013,6 +1039,8 @@ def item13(a) -> None:
             dl = np.array([r[f"{m}_int_{kind}"] - r[f"{m}_flt_{kind}"] for r in res])
             lo, hi = boot_ci(dl)
             print(f"  {m} int8 - float32 ({kind}): {dl.mean():+.4f} 95% CI [{lo:+.4f}, {hi:+.4f}]")
+            diff = np.array([r[f"{m}_int_{kind}"] - r[f"random_{kind}"] for r in res])
+            print(summ(f"  {m} int8 - random ({kind})", diff))
 
 
 # --------------------------------------------------------------------------

@@ -11,17 +11,17 @@ git init -q "$stage/snax_cluster"
 upstream=https://github.com/KULeuven-MICAS/snax_cluster.git
 git -C "$stage/snax_cluster" remote add origin "$upstream"
 git -C "$stage/snax_cluster" fetch --depth 1 origin "$rev"
-git -C "$stage/snax_cluster" checkout -q --detach FETCH_HEAD
+git -C "$stage/snax_cluster" -c core.longpaths=true checkout -q --detach FETCH_HEAD
 test "$(git -C "$stage/snax_cluster" rev-parse HEAD)" = "$rev"
 # Export exactly the committed overlay, including file modes.
 git archive HEAD scripts snax_cluster | tar -x -C "$stage"
 git rev-parse HEAD > "$stage/project.rev"
+if [[ ${1:-} == --stage-only ]]; then exit 0; fi
 ln -s "$root/.venv" "$stage/.venv"
 ln -s "$root/external" "$stage/external"
 cd "$stage"
 test -f snax_cluster/util/sim/snax_utils.py
 test -f snax_cluster/target/snitch_cluster/cfg/snax_KUL_cluster.hjson
-if [[ ${1:-} == --stage-only ]]; then exit 0; fi
 test -x .venv/bin/python || { echo "Create the project venv first" >&2; exit 1; }
 cd snax_cluster
 cfg=cfg/snax_KUL_cluster.hjson

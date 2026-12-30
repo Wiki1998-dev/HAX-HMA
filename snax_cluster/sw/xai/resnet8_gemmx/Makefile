@@ -32,6 +32,16 @@ DEPS     := $(DATA_DIR)/resnet8.py $(DATA_DIR)/resnet8_int.py $(DATA_DIR)/resnet
             $(DATA_DIR)/resnet8_xai_sched.py \
             $(realpath $(MK_DIR)/../toyadmos_gemmx/data/gemmx_sched.py)
 
+EXT := $(abspath $(MK_DIR)/../../../../external)
+CIFAR := $(EXT)/cifar-10-batches-py
+MODEL_DIR := $(EXT)/tiny/benchmark/training/image_classification
+DEPS += $(DATA_DIR)/sampling.py $(MK_DIR)/../toyadmos_gemmx/data/emit.py \
+        $(MK_DIR)/../../../util/sim/snax_utils.py $(CIFAR)/test_batch \
+        $(MODEL_DIR)/perf_samples_idxs.npy $(MODEL_DIR)/trained_models/pretrainedResnet_quant.tflite
+ifneq ($(R8_METHOD),)
+DEPS += $(CIFAR)/data_batch_1
+endif
+
 $(DATA_H): $(DEPS)
 	mkdir -p $(dir $@)
 	cd $(DATA_DIR) && env -u PYTHONHOME -u PYTHONPATH R8_SAMPLE=$(R8_SAMPLE) R8X_METHOD=$(R8_METHOD) \

@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Tuple
 
 import numpy as np
+from sampling import plan, fingerprint
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -51,15 +52,13 @@ def cifar_train(n: int = 512, seed: int = 0) -> np.ndarray:
     return X[np.random.default_rng(seed).choice(len(X), n, replace=False)]
 
 
-def baselines(method: str, M: R.Model, rng: np.random.Generator) -> Tuple[np.ndarray, np.ndarray]:
-    """int8 baselines (N, 32, 32, 3) and alphas (N,) in 0..16."""
+def baselines(method, M, rng, n=N_SAMPLES, *, fused=True):
+    ids, alpha, _ = plan(method, n, rng, fused=fused)
     if method == "ig":
         b = R.quantize_image(np.zeros((32, 32, 3)), M)
-        return np.repeat(b[None], N_SAMPLES, axis=0), np.arange(1, N_SAMPLES + 1)
+        return np.repeat(b[None], n, axis=0), alpha
     bg = cifar_train()
-    idx = rng.choice(len(bg), N_SAMPLES, replace=False)
-    alpha = rng.integers(0, 17, size=N_SAMPLES)
-    return np.stack([R.quantize_image(bg[i], M) for i in idx]), alpha
+    return np.stack([R.quantize_image(bg[i], M) for i in ids]), alpha
 
 
 def interpolate(xq: np.ndarray, bq: np.ndarray, alpha: np.ndarray) -> np.ndarray:
@@ -203,7 +202,7 @@ def calibrate(M: R.Model, BW: Dict[str, BwdConv], n_img: int = 8, pct: float = 9
     samples = []
     for k in range(n_img):
         xq = R.quantize_image(imgs[k], M)
-        bq, al = baselines("shap", M, rng)
+        bq, al = baselines("shap", M, rng, fused=False)  # preserve calibration distribution
         xt = interpolate(xq, bq, al)
         pred = int(np.argmax(R.forward(xq, M)["logits"][:10]))
         samples += [(R.forward(xt[i], M), pred) for i in range(0, N_SAMPLES, 4)]

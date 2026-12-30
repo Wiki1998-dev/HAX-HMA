@@ -30,7 +30,11 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--images", type=int, default=20)
     ap.add_argument("--pct", type=float, default=99.5)
+    ap.add_argument("--samples", type=int, choices=(4, 8, 16), default=16)
+    ap.add_argument("--unforced", action="store_true", help="Compare ordinary random SHAP separately")
+    ap.add_argument("--seed", type=int, default=100)
     a = ap.parse_args()
+    print(f"N={a.samples}, seed={a.seed}+k, endpoint forced={not a.unforced}")
     from scipy.stats import pearsonr, spearmanr
     M = R.load_model()
     BW = X.backward_weights(M)
@@ -41,7 +45,8 @@ def main() -> None:
         img, _ = RR.load_image(k)
         xq = R.quantize_image(img, M)
         for m in ("ig", "shap"):
-            bq, al = X.baselines(m, M, np.random.default_rng(100 + k))
+            bq, al = X.baselines(m, M, np.random.default_rng(a.seed + k), a.samples, fused=not a.unforced)
+            print(k, m, X.fingerprint(bq, al))
             ai, pred = X.int_attr(xq, bq, al, M, BW, S)
             af = X.float_attr(fwd, xq, bq, al, M, pred)
             mi, mf = ai.sum(axis=2).ravel().astype(np.float64), af.sum(axis=2).ravel()
