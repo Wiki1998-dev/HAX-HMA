@@ -4,7 +4,7 @@
 
 Use Linux x86-64, Python 3.11, Git, Bash, tar and Pixi for the simulator path. From a committed checkout, create .venv at the repository root and install requirements-experiments.txt. Use requirements-test.txt alone for host tests and test_patterns. The pinned upstream revision in scripts/snax.rev is an integration baseline. The original logs did not identify an exact upstream revision. Historical numbers cannot be attributed to this pin.
 
-The project is an overlay on [SNAX](https://github.com/KULeuven-MICAS/snax_cluster). The bootstrap exports committed scripts and SNAX changes over a new upstream checkout in .build/run.* without editing either source tree. It retains the upstream license and locked Pixi environment. The full script expects the upstream build prerequisites. No original dataset or simulator is bundled.
+The project is an overlay on [SNAX](https://github.com/KULeuven-MICAS/snax_cluster). The bootstrap supports a Git checkout or the distributed source archive. It exports committed scripts and SNAX changes over a new upstream checkout in .build/run.* without editing either source tree. It retains the upstream license and locked Pixi environment. The full script expects the upstream build prerequisites. No original dataset or simulator is bundled.
 
 ~~~bash
 python3.11 -m venv .venv

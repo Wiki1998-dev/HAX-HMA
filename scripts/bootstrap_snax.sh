@@ -13,9 +13,15 @@ git -C "$stage/snax_cluster" remote add origin "$upstream"
 git -C "$stage/snax_cluster" fetch --depth 1 origin "$rev"
 git -C "$stage/snax_cluster" -c core.longpaths=true checkout -q --detach FETCH_HEAD
 test "$(git -C "$stage/snax_cluster" rev-parse HEAD)" = "$rev"
-# Export exactly the committed overlay, including file modes.
-git archive HEAD scripts snax_cluster | tar -x -C "$stage"
-git rev-parse HEAD > "$stage/project.rev"
+# Source archives include the exported revision even without Git metadata.
+if grep -Eq '^[0-9a-f]{40}$' scripts/project.rev; then
+    cp -R scripts "$stage/"
+    cp -R snax_cluster/. "$stage/snax_cluster/"
+    cp scripts/project.rev "$stage/project.rev"
+else
+    git archive HEAD scripts snax_cluster | tar -x -C "$stage"
+    git rev-parse HEAD > "$stage/project.rev"
+fi
 test -f "$stage/snax_cluster/util/sim/snax_utils.py"
 test -f "$stage/snax_cluster/target/snitch_cluster/cfg/snax_KUL_cluster.hjson"
 if [[ ${1:-} == --stage-only ]]; then exit 0; fi
@@ -32,7 +38,7 @@ pixi install --locked
 pixi run make -C "$t" CFG_OVERRIDE="$cfg" rtl-gen
 pixi run make -C "$t" CFG_OVERRIDE="$cfg" bin/snitch_cluster.vlt
 cp "$t/bin/snitch_cluster.vlt" "$t/bin/snitch_cluster.kul.vlt"
-../scripts/snax_cluster_mode.sh gemmx
+bash ../scripts/snax_cluster_mode.sh gemmx
 pixi run make -C "$t/sw/math" CFG_OVERRIDE="$cfg" all
 pixi run make -C "$t/sw/snax/gemmx" CFG_OVERRIDE="$cfg" all
 mkdir -p run/logs

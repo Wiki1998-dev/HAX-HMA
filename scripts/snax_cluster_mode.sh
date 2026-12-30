@@ -43,5 +43,5 @@ cp -p "$BIN/$vlt" "$BIN/snitch_cluster.vlt"
 pixi run make -s -C target/snitch_cluster CFG_OVERRIDE="$cfg" $HDRS >/dev/null
 pixi run make -s -B -C target/snitch_cluster/sw/runtime/rtl-generic CFG_OVERRIDE="$cfg" >/dev/null
 echo "Switched to '$1' ($cfg):"
-"$SELF" status
+bash "$SELF" status
 echo "Rebuild apps for this mode before simulating (their ELFs link the runtime)."

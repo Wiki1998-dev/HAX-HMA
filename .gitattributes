@@ -1,4 +1,5 @@
 *.rev text eol=lf
+scripts/project.rev export-subst
 *.sh text eol=lf
 Makefile text eol=lf
 *.mk text eol=lf

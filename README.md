@@ -106,7 +106,7 @@ Historical phase timing supports low overhead for Grad-CAM. IG and SHAP exceeded
 
 ## How to reproduce
 
-Use Python 3.11 on Linux for simulator and dataset work. The portable host tests also run on Windows. The tracked SNAX files form an overlay. Run the bootstrap from a committed checkout.
+Use Python 3.11 on Linux for simulator and dataset work. The portable host tests also run on Windows. The tracked SNAX files form an overlay. Run the bootstrap from a committed checkout or the distributed source archive.
 
 ~~~bash
 python3.11 -m venv .venv
