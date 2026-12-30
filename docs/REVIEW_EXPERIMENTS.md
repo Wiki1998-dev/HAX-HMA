@@ -1,5 +1,7 @@
 # Review Experiments
 
+> Historical measurements before the sampling and timing corrections. See [the current protocol](REPRODUCE.md) before comparing new runs.
+
 Results for the reviewer's experiment list. The paper is unchanged. Every number comes from a run in this repository: the bit-exact Python models of the GeMMX pipelines, or (items 6, 9 and the KWS / VWW runs) the Verilator simulation of `snax_KUL_cluster`. Items that could not be run say why; no number is estimated unless it is marked as an estimate.
 
 **Environment:**

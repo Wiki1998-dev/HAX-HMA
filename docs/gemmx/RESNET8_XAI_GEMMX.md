@@ -1,5 +1,7 @@
 # ResNet-8 Input-Level Integrated Gradients + Gradient SHAP on GeMMX
 
+> Historical measurements before the sampling and timing corrections. See [the current protocol](../REPRODUCE.md) before comparing new runs.
+
 **Status:** measured, bit-exact (2026-11-19)
 **Model / data:** MLPerf Tiny `pretrainedResnet_quant.tflite`, CIFAR-10 (MLPerf performance samples)
 **Explained score:** logit of the predicted class
@@ -57,12 +59,4 @@ Gradient scales are per tensor and calibrated statically: exact SIMD multipliers
 
 ## Reproduce
 
-```bash
-scripts/snax_cluster_mode.sh gemmx
-cd snax_cluster
-pixi run make -C target/snitch_cluster/sw/apps/xai/resnet8_gemmx CFG_OVERRIDE=cfg/snax_KUL_cluster.hjson R8_SAMPLE=1 R8_METHOD=ig R8X_N=16 all
-# simulate with the per-hart traces linked to /dev/null (6M cycles would write GBs):
-mkdir -p run/logs && ln -sf /dev/null run/logs/trace_chip_00_hart_00000.dasm && ln -sf /dev/null run/logs/trace_chip_00_hart_00001.dasm
-cd run && ../target/snitch_cluster/bin/snitch_cluster.vlt ../target/snitch_cluster/sw/apps/xai/resnet8_gemmx/build/resnet8_ig_n16_s1.elf
-python scripts/resnet8_xai_fidelity.py --images 50
-```
+See [matched builds and evaluation](../REPRODUCE.md).

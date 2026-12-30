@@ -1,6 +1,6 @@
 # Explainable AI on a Tiny Edge Accelerator
 
-**In one sentence:** this project tests whether a small, low-power chip, the kind used in sensors and wearables, can explain its own AI decisions, not just make them. It also measures how fast, how efficient and how accurate those explanations are.
+**In one sentence:** this project tests whether a small, low-power chip, the kind used in sensors and wearables, can explain its own AI decisions, not just make them. It measures the cycle cost and accuracy of those explanations.
 
 
 ---
@@ -38,7 +38,7 @@ We made this concrete with three targets:
 - **GeMMX**, a matrix-multiplication accelerator. It multiplies 8×8 blocks of 8-bit numbers very quickly and does almost all of a neural network's work;
 - 128 kB of fast on-chip memory, about the size of one small photo. Everything else has to be streamed in from slower external memory.
 
-There is no physical chip. We run the exact hardware design in **Verilator**, a cycle-accurate simulator. Every number below is a measured clock-cycle count from that simulator, not an estimate.
+The cycle counts come from Verilator simulation. Accuracy and attribution statistics come from host-side model evaluation. No physical power, energy or operating frequency was measured.
 
 **The models and data: MLPerf Tiny,** the industry-standard benchmark suite for tiny AI devices:
 
@@ -47,7 +47,7 @@ There is no physical chip. We run the exact hardware design in **Verilator**, a 
 | **ResNet-8** | Recognise the object in a 32×32 image (10 classes) | CIFAR-10 images |
 | **ToyAdmos autoencoder** | Detect abnormal sounds from a toy-car motor | DCASE 2020 ToyCar recordings |
 
-We use the official pre-trained 8-bit models, unchanged.
+We import pre-trained int8 weights and adapt arithmetic to GeMMX. Predictions can differ from TFLite.
 
 **The explanation methods:**
 
@@ -67,42 +67,26 @@ The accelerator was designed to *run* networks (the forward pass). Explanations 
 - **Data movement:** activations that don't fit in the 128 kB memory are saved to external memory and fetched back when needed.
 - **Accelerator setup:** we replaced the vendor library's setup code (~2,300 cycles per accelerator call) with generated code that only writes settings that changed (~77 cycles), about 30× cheaper.
 
-**How we know it's correct:** a Python model reproduces the accelerator's arithmetic exactly. Every simulator run is compared byte for byte against it, and all runs match with 0 differences. A separate full-precision PyTorch model provides the "ideal" explanations for the accuracy comparison.
+**Validation scope.** The simulator compares selected output buffers with the integer schedule emulator. ResNet-8 also checks the predicted class. The floating reference uses dequantized model parameters. Agreement with the emulator, agreement with TFLite and attribution quality are separate checks.
 
-## 5. Results (all measured)
+## 5. Historical results and limitations
 
-Clock cycles in the simulator. At 100 MHz, 1 million cycles = 10 ms.
+[Benchmark evidence](docs/gemmx/BENCHMARK.md) collects the sample sizes, timing boundaries and utilization metrics. These results predate the corrected sampling and timing code. New simulator totals and fused SHAP fidelity are pending.
 
-| Model | What was run | Cycles | Compared with inference | Accuracy of the result |
-|---|---|---:|---:|---|
-| ToyAdmos | Inference (anomaly score) | 9,227 | 1× | Detection quality (AUC) 0.841, same as the official model (0.842) |
-| ToyAdmos | Integrated Gradients | 91,517 | 9.9× | Correlation with the ideal explanation r = 0.73 |
-| ToyAdmos | Gradient SHAP | 91,517 | 9.9× | r = 0.70 |
-| ResNet-8 | Inference (classify an image) | ~53,600 | 1× | 87.0% correct, same as the official model |
-| ResNet-8 | Grad-CAM | +3,841 | **+7.2%** | r = **0.997** (nearly identical) |
-| ResNet-8 | Integrated Gradients | 6,027,558 | 112× | r = 0.95 |
-| ResNet-8 | Gradient SHAP | 6,027,558 | 112× | r = 0.92 |
+- ResNet-8 Grad-CAM added a 3,841-cycle phase to a 57,461-cycle run, approximately 7.16% of the inferred baseline. The 200-image mean map correlation was 0.9974. Validate incremental overhead with the standalone build.
+- ResNet-8 IG reached 0.9444 mean correlation across 200 images. The median relative completeness error against the integer logits was 41.49%.
+- The old unforced SHAP evaluation reached 0.9126 on 200 images. It used different sampling from the fused executable. On 50 images, agreement fell from 0.916 with matched samples to 0.580 against an independent 128-sample estimate.
+- ToyAdmos IG and SHAP averaged 0.7315 and 0.7072 on 100 windows. Some maps were negatively correlated with their floating references.
 
-*r is the correlation between the chip's explanation and the full-precision one: 1.0 is identical, 0 is unrelated.*
+## 6. Project targets
 
-## 6. What this means
-
-| Target | Result |
-|---|---|
-| **1. Overhead < 20%** | **Met by Grad-CAM** (+7.2%).<br> **Not met by IG / SHAP** (10× to 112×). They need 16 full forward + backward passes, so they cannot fit in 20%.<br>IG / SHAP may still be practical where time allows: for the audio detector, a full explanation uses about 3% of the real-time budget. |
-| **2. Utilisation > 90%** |  **Not met.** The accelerator is busy 55–67% of the time during inference and 21–26% during IG / SHAP.<br>The main bottleneck is no longer the accelerator but work it cannot do: applying the ReLU "on/off" masks in the backward pass runs on the small processors and takes about half the time. |
-| **3. Faithful 8-bit explanations** |  **Grad-CAM: near perfect** (r = 0.997).<br>**Image model IG / SHAP: good** (r = 0.92–0.95).<br> **Audio model: weaker** (r ≈ 0.7). The error comes from the 8-bit forward pass through its 10 stacked fully-connected layers. |
-
-**Takeaways:**
-1. Cheap explanations like Grad-CAM can run on a tiny accelerator almost for free.
-2. Detailed per-pixel explanations (IG, SHAP) work and are accurate on the image model, but they are about 100× more expensive than inference.
-3. To make them efficient, future accelerators need hardware support for backward-pass masking, not just faster matrix maths.
+Historical phase timing supports low overhead for Grad-CAM. IG and SHAP exceeded the 20% target. The measured workloads missed the 90% useful-throughput target. Correlation alone cannot establish explanation quality. See [the review experiments](docs/REVIEW_EXPERIMENTS.md) for perturbation, completeness and convergence diagnostics.
 
 ## 7. Not done yet
 
 - **IG / SHAP for the other two MLPerf Tiny models** (keyword spotting, visual wake words). Both already run inference and Grad-CAM on the accelerator (+12.0% and +0.8%, see `docs/gemmx/MOBILE_GEMMX.md`).
 - **The ReLU-mask bottleneck** is not yet optimised.
-- **Better audio explanations.** The error comes from the 8-bit forward pass; 16-bit gradients were tested and do not help (`docs/REVIEW_EXPERIMENTS.md`).
+- **Better audio explanations.** Forward quantization contributes to error. Widening gradients alone gave little improvement (`docs/REVIEW_EXPERIMENTS.md`).
 - **Earlier work (Phases 1–5 below)** ran explanations on the RISC-V processor alone, or on the host PC. It is kept for comparison.
 
 ---
@@ -116,34 +100,24 @@ Clock cycles in the simulator. At 100 MHz, 1 million cycles = 10 ms.
 | `snax_cluster/sw/xai/{gradcam,shap,shap_gemmx,inference_gemmx}/` | Earlier, smaller experiments. |
 | `scripts/` | Dataset preparation, fidelity measurements, cluster-mode switching. |
 | `src/xai/` | Python reference implementations: Grad-CAM, SHAP, formal verification, rule extraction, cost model. |
-| `tests/` | Python test suite (343 tests). |
+| `tests/` | Python host, scheduler and report tests. |
 | `docs/gemmx/BENCHMARK.md` | **Start here for results.** Links to the detailed write-up of each experiment. |
 | `CHANGELOG.md` | What changed and when. |
 
 ## How to reproduce
 
-```bash
-# Python environment and tests
-python -m venv .venv && source .venv/bin/activate
-pip install numpy scipy pytest scikit-learn hjson
-pytest tests/ -v
+Use Python 3.11 on Linux for simulator and dataset work. The portable host tests also run on Windows. The tracked SNAX files form an overlay. Run the bootstrap from a committed checkout.
 
-# Datasets (git-ignored, under external/):
-#   MLPerf Tiny repo -> external/tiny, CIFAR-10 -> external/cifar-10-batches-py,
-#   DCASE ToyCar zip -> external/; then:
-python scripts/toyadmos_data.py
+~~~bash
+python3.11 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements-test.txt
+python -m pytest tests -q -rs
+# With Pixi and the upstream hardware toolchain on Linux
+bash scripts/bootstrap_snax.sh
+~~~
 
-# Simulator: needs Verilator and pixi
-cd snax_cluster && pixi install && cd ..
-scripts/snax_cluster_mode.sh gemmx          # select the accelerator configuration
-
-# Example: ResNet-8 Integrated Gradients on image 1 (see docs/gemmx/RESNET8_XAI_GEMMX.md)
-cd snax_cluster
-pixi run make -C target/snitch_cluster/sw/apps/xai/resnet8_gemmx \
-    CFG_OVERRIDE=cfg/snax_KUL_cluster.hjson R8_SAMPLE=1 R8_METHOD=ig R8X_N=16 all
-```
-
-Each document in `docs/gemmx/` ends with the exact commands for its experiment.
+See [the reproduction protocol](docs/REPRODUCE.md) for the upstream pin, model files, slow tests, matched runs and cache regeneration.
 
 ## Glossary
 
@@ -156,7 +130,7 @@ Each document in `docs/gemmx/` ends with the exact commands for its experiment.
 | **Cycle** | One tick of the chip's clock; our unit of time. |
 | **Utilisation** | Fraction of time the accelerator is doing useful work. |
 | **Bit-exact** | The simulator's output matches the reference model in every byte. |
-| **Pearson r** | Similarity score between two explanations: 1 = identical, 0 = unrelated. |
+| **Pearson r** | Similarity score between two explanations: 1 = perfect positive linear association, 0 = no linear correlation. |
 | **AUC** | Anomaly-detection quality: 1.0 = perfect, 0.5 = random guessing. |
 | **ReLU mask** | The network's ReLU layers zero out negative values. In the backward pass, gradients must be zeroed at the same positions. |
 
@@ -166,7 +140,7 @@ Each document in `docs/gemmx/` ends with the exact commands for its experiment.
 |---|---|---|---|
 | 1 | Grad-CAM | RISC-V processor (float32) | 4,757 cycles on a small 4×4×16 test layer |
 | 2 | Gradient SHAP | RISC-V processor (float32) | 58,022 cycles (3× faster than the naive version) |
-| 3 | Formal verification (QVIP) | Host PC | Proves robustness of 8-bit networks; 33 tests |
+| 3 | Formal verification (QVIP) | Host PC | Checks local class robustness for supported fixed-point dense models |
 | 4 | Rule extraction | Host + 47-cycle C code | Turns explanations into small readable decision trees; 33 tests |
 | 5 | Cost model | Host | Planning estimates; superseded by the measured results above |
 

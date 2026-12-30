@@ -1,5 +1,7 @@
 # ToyAdmos Inference + XAI on GeMMX (real model, real data)
 
+> Historical measurements before the sampling and timing corrections. See [the current protocol](../REPRODUCE.md) before comparing new runs.
+
 **Status:** measured, bit-exact (2026-11-19)
 **Model:** MLPerf Tiny `ad01_int8.tflite` (10 FC layers, per-tensor int8)
 **Data:** DCASE 2020 Task 2 ToyCar test set (2,459 clips: 1,400 normal, 1,059 anomalous); MLPerf log-mel features (640 per 5-frame window)

@@ -1,38 +1,30 @@
-# End-to-End XAI Benchmark on SNAX GeMMX (measured, real MLPerf Tiny models)
+# Historical SNAX GeMMX benchmark
 
-Every number below comes from a Verilator simulation of the `snax_KUL_cluster`: 1 GeMMX controller core + 1 DMA core (rv32ima), an 8×8×8 int8 GeMMX and 128 kB of TCDM. Every run uses the real MLPerf Tiny int8 models and real data, and its outputs are bit-exact against a Python emulator of the accelerator. Weights stream from L3. Configuration uses generated delta CSR writes (`CONFIG_OVERHEAD.md`).
+The tables summarize the pre-correction snapshot 0f29a8c. The updated synchronized runs and endpoint-forced ResNet-8 SHAP evaluation have no published measurements yet. Follow [the reproduction protocol](../REPRODUCE.md). Retain historical results for comparison.
 
-## Results
+## Timing and utilization
 
-| Model | Workload | Cycles | vs inference | GeMMX busy | Faithfulness |
-|---|---|---:|---:|---:|---|
-| ToyAdmos `ad01_int8` | inference (1 window of 640 features) | **9,227** | 1.00× | 55% | AUC 0.8406 (TFLite 0.8416), 2,459 clips |
-| ToyAdmos | **Integrated Gradients**, 16 steps, inference fused | **91,517** | 9.9× | 26% | r = 0.73 vs float32 IG (100 windows) |
-| ToyAdmos | **Gradient SHAP**, 16 baselines, inference fused | **91,517** | 9.9× | 26% | r = 0.70 vs float32 SHAP |
-| ResNet-8 `pretrainedResnet_quant` | inference (1 CIFAR-10 image) | **≈ 53,600** | 1.00× | 67%* | top-1 0.870 (TFLite 0.870), 200 images |
-| ResNet-8 | **Grad-CAM**, fused | **+3,841** | **1.07×** | — | r = 0.997 vs float32 Grad-CAM (200 images) |
-| ResNet-8 | **Integrated Gradients** (input level, 16 steps), inference fused | **6,027,558** | 112× | 21% | r = 0.946 vs float32 IG (50 images) |
-| ResNet-8 | **Gradient SHAP** (input level, 16 baselines), inference fused | **6,027,558** | 112× | 21% | r = 0.916 vs float32 SHAP |
-| Keyword spotting `kws_ref_model` (DS-CNN) | inference (1 Speech Commands clip) | **48,024** | 1.00× | 45%† | top-1 0.9180 (TFLite 0.9180), 4,890 clips |
-| Keyword spotting | **Grad-CAM**, fused | **+5,787** | **1.12×** | — | r = 0.994 vs float32 Grad-CAM (500 clips) |
-| Visual wake words `vww_96_int8` (MobileNetV1) | inference (1 COCO image, 96×96) | **188,250** | 1.00× | 34%† | top-1 0.848 (TFLite 0.850), 1,000 images |
-| Visual wake words | **Grad-CAM**, fused | **+1,538** | **1.008×** | — | r = 0.997 vs float32 Grad-CAM (500 images) |
+[Recorded MAC counts](../review_raw/item6.txt) use an 8 ? 8 ? 8 mesh. Useful throughput is useful MACs divided by 512 times total cycles. Busy share is elapsed time attributed to running the accelerator. Padding and unused lanes can make these measures very different.
 
-*Busy share of the 57,461-cycle inference + Grad-CAM run. †Busy share of the inference + Grad-CAM run (53,811 / 189,788 cycles); depthwise layers use 1/8 of the mesh (`MOBILE_GEMMX.md`).
+| Workload | Simulator cycles | Busy share | Useful throughput / peak |
+|---|---:|---:|---:|
+| ToyAdmos inference | 9,227 | 55% | 5.6% |
+| ToyAdmos IG or SHAP | 91,517 | 26% | 18.0% |
+| ResNet-8 with Grad-CAM | 57,461 | 67% | 42.5% |
+| ResNet-8 IG or SHAP | 6,027,558 | 21% | 13.0% |
+| Keyword spotting with Grad-CAM | 53,811 | 45% | 9.7% |
+| Visual wake words with Grad-CAM | 189,788 | 34% | 7.7% |
 
-## Against the project targets
+The legacy ResNet-8 timers include different setup work. The 3,841-cycle Grad-CAM phase implies 53,620 baseline cycles by subtraction. The roughly 112-fold IG ratio is approximate. KWS and VWW Grad-CAM phases added 5,787 and 1,538 cycles. At an assumed 100 MHz, 91,517 cycles take 0.915 ms, excluding feature extraction. No energy measurement is available.
 
-- **XAI overhead < 20% of inference.**
-  - Met by Grad-CAM on all three CNNs: ResNet-8 +7.2%, keyword spotting +12.0%, visual wake words +0.8%. With a linear head, Grad-CAM is one launch on the feature map inference already produced.
-  - Not met by the gradient-sampling methods on ToyAdmos (+890%). They need 16 samples × (forward + backward) through a 10-layer network. Stacking the samples into the mesh rows keeps this at 41 launches instead of 320, and the inference comes for free inside the XAI pass.
-  - Against the real-time budget of the anomaly detector (one window per 32 ms hop: 3.2M cycles at 100 MHz), the full IG / SHAP explanation is 2.9%.
-- **Accelerator utilisation > 90%.**
-  - Not met: 55–67% for inference, 26% for ToyAdmos XAI.
-  - Configuration is no longer the bottleneck (~77 cycles per launch after the fix, from ~2,300).
-  - The remaining XAI time is core-side work: ReLU masks of the backward pass (ToyAdmos 44%, ResNet-8 48%) and attribution reductions (20% / 10%).
-- **Faithfulness of int8 explanations.**
-  - Grad-CAM: near-exact (r = 0.997).
-  - Gradient-sampling methods: r ≈ 0.95 / 0.92 through the ResNet-8 CNN, but r ≈ 0.7 through the ToyAdmos 10-layer fully-connected autoencoder. There the direct gradient term alone is r = 0.998, so the loss comes from the deep int8 backward chain.
+## Model agreement and explanation quality
+
+- [Full CIFAR-10 test](../review_raw/item1.txt) gives 8,704 correct emulator predictions and 8,702 correct TFLite predictions out of 10,000. They disagree on 187 inputs.
+- [200-image comparison](../review_raw/item2.txt) gives mean ResNet-8 map Pearson r and bootstrap 95% intervals of 0.9974 [0.9971, 0.9977] for Grad-CAM, 0.9444 [0.9413, 0.9475] for IG and 0.9126 [0.9093, 0.9158] for unforced SHAP. The old SHAP evaluator did not force the endpoint used by hardware.
+- [50-image sweep](../review_raw/item9.txt) gives SHAP r of 0.916 for matching 16 samples, 0.580 against independent float N=128, and 0.590 for float N=16 against float N=128. The larger estimate also has sampling uncertainty.
+- [Completeness](../review_raw/item4.txt) shows 41.49% median relative IG error against integer logits and 27.59% for float. [Small logit differences](../review_raw/item4_diag.txt) inflate relative errors. [Perturbation tests](../review_raw/item13.txt) show SHAP deletion AUC 0.1628 vs random 0.1573 (lower is better), insertion 0.3434 vs 0.2799 (higher is better). Report paired intervals before claiming superiority.
+- ToyAdmos AUC was 0.8406 vs TFLite 0.8416 on 2,459 clips. On 100 windows IG and SHAP means were 0.7315 and 0.7072, minima -0.2635 and -0.3419. [Precision tests](../review_raw/item12.txt) show little improvement with wider gradients. [Forward ablations](../review_raw/item12_diag.txt) implicate forward quantization.
+- [Mobile tasks](MOBILE_GEMMX.md) reported KWS accuracy 0.9180 on 4,890 clips and VWW accuracy 0.848 on 1,000 images. Grad-CAM correlations on 500 samples each were 0.994 and 0.997.
 
 ## Not yet measured
 

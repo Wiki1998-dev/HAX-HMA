@@ -1,5 +1,7 @@
 # ResNet-8 Inference + Grad-CAM on GeMMX (real model, real data)
 
+> Historical measurements before the sampling and timing corrections. See [the current protocol](../REPRODUCE.md) before comparing new runs.
+
 **Status:** measured, bit-exact (2026-11-19)
 **Model:** MLPerf Tiny `pretrainedResnet_quant.tflite`: 9 convolutions with per-channel int8 weights (including 2 strided 1×1 shortcuts), 3 residual ADDs with fused ReLU, 8×8 average pool, FC
 **Data:** CIFAR-10 test set, the 200 MLPerf performance samples
