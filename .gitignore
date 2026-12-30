@@ -17,9 +17,10 @@ CFU-Playground/
 zigzag/
 dory/
 
-# SNAX: exclude everything except our additions
-# We use `git add -f` for specific SNAX files we want to track
-snax_cluster/
+# Tracked overlay and disposable integration trees
+/.build/
+**/build/
+**/logs/
 
 # Build artifacts
 *.o

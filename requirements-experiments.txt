@@ -1,0 +1,5 @@
+# Linux x86-64, Python 3.11
+-r requirements-test.txt
+tflite-runtime==2.14.0
+librosa==0.10.2.post1
+torch==2.6.0
