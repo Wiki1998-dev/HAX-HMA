@@ -573,3 +573,17 @@ class TestCrossPhaseIntegration:
             X, saliency, runner.predict, top_k=8, max_depth=3,
         )
         assert rules.rules.n_leaves >= 1
+
+
+@pytest.mark.parametrize("channels,stride", [(3, 1), (16, 1), (32, 2), (64, 2)])
+def test_batched_convolution_matches_scalar(channels, stride):
+    from src.xai.benchmark.model_runners import _conv2d_same
+    rng = np.random.default_rng(42)
+    x = rng.standard_normal((7, 8, channels)).astype(np.float32)
+    weights = rng.standard_normal((3, 3, channels, 5)).astype(np.float32)
+    padded = np.pad(x, ((1, 1), (1, 1), (0, 0)))
+    expected = np.empty((7 // stride, 8 // stride, 5), dtype=np.float32)
+    for i, j, c in np.ndindex(expected.shape):
+        h, w = i * stride, j * stride
+        expected[i, j, c] = np.sum(padded[h:h+3, w:w+3] * weights[..., c])
+    np.testing.assert_array_equal(_conv2d_same(x, weights, stride), expected)

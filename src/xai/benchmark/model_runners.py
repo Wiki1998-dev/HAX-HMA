@@ -66,14 +66,16 @@ def _conv2d_same(x: np.ndarray, W: np.ndarray, stride: int = 1) -> np.ndarray:
     pad = k // 2
     padded = np.pad(x, ((pad, pad), (pad, pad), (0, 0)), mode="constant")
     oH, oW = H // stride, Wi // stride
-    out = np.zeros((oH, oW, C_out), dtype=np.float32)
-    for co in range(C_out):
-        for i in range(oH):
-            for j in range(oW):
-                si, sj = i * stride, j * stride
-                out[i, j, co] = np.sum(
-                    padded[si:si + k, sj:sj + k, :] * W[:, :, :, co]
-                )
+    # Keep each reduction contiguous in the original (kh, kw, channel)
+    # order. A channel at a time bounds temporary storage and preserves
+    # float32 summation order for finite-difference gradient checks.
+    windows = np.lib.stride_tricks.sliding_window_view(padded, (k, k), axis=(0, 1))
+    patches = windows[:oH * stride:stride, :oW * stride:stride].transpose(0, 1, 3, 4, 2)
+    patches = np.ascontiguousarray(patches).reshape(oH, oW, k * k * C_in)
+    kernels = np.ascontiguousarray(W.reshape(-1, C_out).T)
+    out = np.empty((oH, oW, C_out), dtype=np.float32)
+    for co, kernel in enumerate(kernels):
+        out[..., co] = np.sum(patches * kernel, axis=-1)
     return out
 
 
